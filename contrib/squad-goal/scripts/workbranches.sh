@@ -8,6 +8,14 @@
 # at most SG_BRANCH_LIST_TRIES reads (default 3), SG_BRANCH_LIST_PAUSE seconds apart (default 1). Only a dropped connect is
 # retried; any other failure fails the read at once. A read that keeps failing returns 1 with its one reason in $wb_err, and the
 # pass that calls it lands nothing and starts no fix round. SG_GIT names the git binary (default /usr/bin/git).
+# sg_branch_on_remote <remote> <branch> (#3128): 0 when the remote holds that branch, 1 when the remote answered and holds no
+# such branch, 2 when the read failed (an answer of 2 proves nothing, so a caller proceeds as before). One `git ls-remote` of the
+# one ref and no API read, so a caller checks its base before it acts on it.
+sg_branch_on_remote() { local o rc
+  o=$("${SG_GIT:-/usr/bin/git}" ls-remote --heads "$1" "refs/heads/$2" 2>/dev/null); rc=$?
+  [ "$rc" -eq 0 ] || return 2
+  [ -n "$o" ] && return 0 || return 1; }
+
 sg_work_branches() { local remote=$1 heads oi openiss sha ref br i gitb=${SG_GIT:-/usr/bin/git} tries=${SG_BRANCH_LIST_TRIES:-3} try=1 got=
   wb_list=; wb_err=; wb_issues=; wb_heads=
   while :; do

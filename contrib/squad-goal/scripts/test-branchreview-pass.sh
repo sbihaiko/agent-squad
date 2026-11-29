@@ -10,7 +10,7 @@ capsctl() { PYTHONPATH="$SG_SQUAD" python3 -m squad.caps "$@"; }
 G=/usr/bin/git; mkdir -p "$T/s" "$T/st/auto" "$T/st/cq" "$T/bin"
 cp "$d/branchreviewpass.sh" "$d/caps.sh" "$d/workbranches.sh" "$d/branchreview.sh" "$d/address.sh" "$d/ghread.py" "$d/ghthrottle.py" "$d/ghcall.sh" "$d/drainpolicy.py" "$d/chainhealth.py" "$d/grokmark.py" "$d/provkey.py" "$d/modelreg.py" "$d/registry.json" "$d/models.json" "$d/startability.sh" "$d/skiplabels.sh" "$d/columnlimit.sh" "$T/s/" 2>/dev/null
 cat > "$T/s/env.sh" <<J
-export SG_STATE=$T/st SG_REPO=x/y SG_BASE=main SG_LAND_BRANCH=dev SG_CHECKOUT=$T/co SG_LAND_REMOTE=\${SG_LAND_REMOTE:-$T/origin.git}
+export SG_STATE=$T/st SG_REPO=x/y SG_BASE=\${SG_BASE:-dev} SG_CHECKOUT=$T/co SG_LAND_REMOTE=\${SG_LAND_REMOTE:-$T/origin.git}
 export SG_GH_AGGREGATE_WINDOW=0 SG_GH_CACHE_WINDOW=0 SG_GH_COOLDOWN=0.001 SG_GH_COOLDOWN_JITTER=0.001
 . "$T/s/address.sh"; . "$T/s/ghcall.sh"
 J
@@ -213,4 +213,11 @@ r=$(OPEN="51 61" SG_REVIEW_PASS_MAX=1 rp)
 [ "$(n gui/51-c)" = 0 ] && ok "a review of a card before Reviewing waits while the column is full" || ko "a card before Reviewing was reviewed into a full column: '$r'"
 case "$r" in *"holds gui/51-c #51:"*) ok "the held review names its branch and its issue";; *) ko "no hold line for gui/51-c: '$r'";; esac
 rm -f "$T/co/docs/squad/defaults.yaml"; unset BOARD_ROWS BOARDREADLOG
+# (#3128) With no SG_LAND_BRANCH, the review base is the profile's SG_BASE, never a literal dev.
+push gui/7-x; r=$(SG_BASE=main rp)
+[ "$(cat "$T/st/review-gui_7-x.base" 2>/dev/null)" = main ] && ok "3128 the review base follows SG_BASE when SG_LAND_BRANCH is unset" || ko "3128 review base '$(cat "$T/st/review-gui_7-x.base" 2>/dev/null)': '$r'"
+# (#3128) A review base the remote does not hold reviews nothing, and the line names the branch.
+push gui/7-x; : > "$T/review.log"; r=$(SG_BASE=nope rp)
+[ ! -s "$T/review.log" ] && ok "3128 a missing review base reviews nothing" || ko "3128 a review ran against a missing base: '$(cat "$T/review.log")'"
+case "$r" in *"base branch nope"*) ok "3128 the refusal names the missing base";; *) ko "3128 the refusal names no base: '$r'";; esac
 exit $fail

@@ -22,6 +22,13 @@ export GIT_TERMINAL_PROMPT=0
 cd "$SG_STATE" || exit 0
 sg_work_branches "$remote" || { echo "BRANCHREVIEW: $wb_err"; exit 0; }
 A="$SG_STATE/auto"; mkdir -p "$A"; tries=${SG_REVIEW_TRIES:-3}; ttl=${SG_REVIEW_STOP_TTL:-1800}; par=${SG_REVIEW_PARALLEL:-3}
+# (#3128) The review base is the profile's SG_BASE when the profile names no SG_LAND_BRANCH. A base the remote answered it does
+# not hold is refused by its name, once, and no review reads against it: the compare read would answer Not Found.
+base=${SG_REVIEW_BASE:-${SG_LAND_BRANCH:-${SG_BASE:-dev}}}
+sg_branch_on_remote "$remote" "$base"; rcb=$?
+if [ "$rcb" = 1 ]; then m="$A/branchreview-nobase-$(printf '%s' "$base" | tr '/' '_')"
+  [ -e "$m" ] || { touch "$m"; echo "BRANCHREVIEW REFUSE: the base branch $base is not on $remote; SG_BASE or SG_LAND_BRANCH must name a branch the remote holds"; }
+  exit 0; fi
 [ "$par" -ge 1 ] 2>/dev/null || par=1
 # mtime <path>: the file mtime in epoch seconds, whichever stat this machine has (GNU -c %Y, BSD -f %m).
 mtime() { if stat --version >/dev/null 2>&1; then stat -c %Y "$1" 2>/dev/null || echo 0; else stat -f %m "$1" 2>/dev/null || echo 0; fi; }
