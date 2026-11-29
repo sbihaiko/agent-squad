@@ -13,9 +13,10 @@ decide reads the open-issue list and, for each issue, prints one line:
   KEEP <branch> <sha>             the branch already exists: it is never moved, and no work of an earlier run is lost
   HOLD <branch> <file> <parent> mid-land
                                   the holding branch is mid-land: cut nothing now, and a later pass decides again
-  HOLD <branch> <file> wave/<run> in-flight
+  HOLD <branch> <file> wave/<run>[,<run>...] in-flight
                                   a live run names the file and rides its wave branch, so no per-issue branch answers:
-                                  cut nothing now, and a later pass decides again once that wave has landed
+                                  cut nothing now, and a later pass decides again once every named wave has retired.
+                                  Each defer also appends one line to auto/wave-defer.log, so its frequency is measured.
 A KEEP on a branch that sits on a live holder also prints `BASE <parent>`: the work belongs on that branch.
 
 Live means the issue a dispatch marker (auto/disp-<n>, auto/bug-<n>) holds, a run without a final verdict works it, or, for
@@ -37,8 +38,9 @@ holds is the same map, read across the live runs alone, for a dispatcher that st
 it prints one line per issue the map puts on a file a live run holds, `<issue> <TAB> <file> <TAB> <run>`. The dispatcher
 holds such an issue for a later pass (#2016); an issue no live run's file names prints nothing.
 
-No persisted state of its own: the inputs are the issue list, the dispatch markers, the run requests and records, and
-git. The lock is transient and a branch is the only thing this writes.
+No persisted state of its own beyond one measurement log: the inputs are the issue list, the dispatch markers, the run
+requests and records, and git. The lock is transient, a branch is the only work this writes, and auto/wave-defer.log gets one
+appended line per deferred issue so a conflict between waves is counted before and after this rule.
 """
 import json, os, pathlib, re, shutil, subprocess, sys, tempfile, time
 
@@ -158,8 +160,8 @@ def live_issues(by):
 
 
 def wave_in_flight(run):
-    """One when the run has cut its wave: auto/wave-<run> is the loop's record of it (wave.sh mark). A run in its launch
-    window has no wave yet, so its issue's branch is a decision in flight under the same lock, never a wave to wait for."""
+    """One when the run has cut its wave: auto/wave-<run> is the loop's record of it (wave.sh mark), and wave.sh land clears
+    it. This reads the marker alone; decide pairs it with live membership, so a stale marker whose run is gone never holds."""
     return bool(run) and (AUTO / f"wave-{run}").exists()
 
 
@@ -227,6 +229,17 @@ def cut(b, sha):
     return t, (not r.returncode or t == sha)
 
 
+def note_defer(b, hit, runs):
+    """Append one line per defer to auto/wave-defer.log, so the frequency of a file conflict between waves is measured before
+    and after this rule. Best effort: the metric never holds a decision, so an unwritable log is ignored."""
+    line = f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {b} {','.join(hit)} {','.join('wave/' + r for r in runs)}\n"
+    try:
+        with open(AUTO / "wave-defer.log", "a") as fh:
+            fh.write(line)
+    except OSError:
+        pass
+
+
 def deepest(holders):
     """The holder whose branch carries the line: the one every other holder's tip is an ancestor of. Two holders at one
     commit (a child cut a moment ago) are one line, so the first is as good as the other."""
@@ -285,8 +298,10 @@ def decide(by, n):
         print(f"HOLD {b} {f} {hb} mid-land")
         return 0
     if waves:
-        _, run, f = sorted(waves)[0]
-        print(f"HOLD {b} {f} wave/{run} in-flight")
+        runs = sorted({r for _h, r, _f in waves})
+        hit = sorted({f for _h, _r, f in waves})
+        print(f"HOLD {b} {','.join(hit)} {','.join('wave/' + r for r in runs)} in-flight")
+        note_defer(b, hit, runs)
         return 0
     base = base_tip()
     if not base:
