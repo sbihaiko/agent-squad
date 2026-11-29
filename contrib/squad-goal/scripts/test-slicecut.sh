@@ -151,6 +151,50 @@ done_run run-h
 out=$(python3 "$src" holds "$T/issues.json" 2>&1)
 [ -z "$out" ] && ok "H1: a run whose last verdict is in holds no file" || ko "H1: a finished run still holds: '$out'"
 
+# W1 (#3127): a live run that cut its wave holds its file for that whole wave, never for one branch. A child stacked on the
+#     run's branch would enter ANOTHER wave branch, which is cut from the base: both waves would then carry the file's change
+#     and conflict at the landing. So the issue is HELD, naming the run and its file, and no branch is cut. Without the wave
+#     marker the holding run is one branch alone, and the stack stays the answer (AC1).
+issues '[{"number":31,"title":"a","body":"edit scripts/wave.py","labels":[]},{"number":32,"title":"b","body":"fix scripts/wave.py too","labels":[]},{"number":33,"title":"c","body":"edit scripts/other-wave.py","labels":[]}]'
+: > "$SG_STATE/active-runs.txt"; rm -f "$SG_STATE"/auto/disp-* "$SG_STATE"/auto/wave-*
+live_run run-w 31; : > "$SG_STATE/auto/disp-31"; commit_on gui/31 scripts/wave.py wave-work
+# The marker path this hold reads is the one wave.sh writes and clears (#3127): a rename on either side must fail here, not
+# silently disable the hold in production.
+ws=$(dirname "$src")/wave.sh
+$G -q 'auto/wave-\$1' "$ws" && ok "W1: wave.sh writes the marker path the hold reads" || ko "W1: wave.sh writes no auto/wave-\$1 marker"
+$G -q 'rm -f .*auto/wave-\$run' "$ws" && ok "W1: wave.sh clears the wave marker when the wave ends" || ko "W1: wave.sh clears no auto/wave-\$run marker"
+printf '%s\n' wave/run-w > "$SG_STATE/auto/wave-run-w"   # wave.sh start cut the run's wave
+out=$(decide 32)
+case "$out" in "HOLD gui/32 scripts/wave.py gui/31 wave run-w") ok "W1: a live wave's file holds the issue for the whole wave";; *) ko "W1: not held for the live wave: '$out'";; esac
+[ -z "$(tip gui/32)" ] && ok "W1: an issue held for a live wave cuts no branch" || ko "W1: gui/32 was cut at $(tip gui/32)"
+out=$(decide 33)
+case "$out" in "CUT gui/33 "*) ok "W1: an issue that shares no file with the live wave is cut from the base";; *) ko "W1: an unrelated issue was not cut: '$out'";; esac
+rm -f "$SG_STATE/auto/wave-run-w"
+git -C "$co" branch -D gui/32 >/dev/null 2>&1   # no branch, so the next decision is a cut, not a KEEP
+git -C "$co" branch -D gui/33 >/dev/null 2>&1
+out=$(decide 32)
+case "$out" in "STACK gui/32 gui/31 "*) ok "W1: with no wave cut, the holding run stacks as before";; *) ko "W1: a run with no wave no longer stacks: '$out'";; esac
+
+# W2 (#3127): a run that cut its wave decides its OWN next issue. The wave already owns the file, so the issue stacks on the
+#     wave's branch: a hold would stall the run's own frontier pass until the wave lands, and the wave would never grow past
+#     its first child. The cross-run hold is for another run, never for the run that cut the wave.
+: > "$SG_STATE/active-runs.txt"; rm -f "$SG_STATE"/auto/disp-* "$SG_STATE"/auto/wave-*
+git -C "$co" branch -D gui/32 >/dev/null 2>&1
+live_run run-w 31 32                       # one live run names both issues: 32 is the run's own next issue
+: > "$SG_STATE/auto/disp-31"; commit_on gui/31 scripts/wave.py wave-work
+printf '%s\n' wave/run-w > "$SG_STATE/auto/wave-run-w"
+out=$(decide 32)
+case "$out" in "STACK gui/32 gui/31 "*) ok "W2: a run stacks its own next issue on its wave's branch, never holds it";; *) ko "W2: the run held its own wave's file: '$out'";; esac
+[ "$(tip gui/32)" = "$(tip gui/31)" ] && ok "W2: the run's own branch starts at its wave's branch" || ko "W2: gui/32 at $(tip gui/32), gui/31 at $(tip gui/31)"
+git -C "$co" branch -D gui/32 >/dev/null 2>&1
+# Another run's issue on the same file is still held: the exception is the wave's own run, never every run.
+: > "$SG_STATE/active-runs.txt"; live_run run-w 31; live_run run-other 34
+issues '[{"number":31,"title":"a","body":"edit scripts/wave.py","labels":[]},{"number":32,"title":"b","body":"fix scripts/wave.py too","labels":[]},{"number":34,"title":"d","body":"edit scripts/wave.py more","labels":[]}]'
+out=$(decide 34)
+case "$out" in "HOLD gui/34 scripts/wave.py gui/31 wave run-w") ok "W2: another run's issue on the live wave's file is still held";; *) ko "W2: the cross-run hold went with the own-run exception: '$out'";; esac
+rm -f "$SG_STATE/auto/wave-run-w"
+git -C "$co" branch -D gui/34 >/dev/null 2>&1
+
 rm -rf "$T"
 [ "$fail" = 0 ] && { echo "slicecut: all checks green"; exit 0; }
 echo "slicecut: FAILED"; exit 1

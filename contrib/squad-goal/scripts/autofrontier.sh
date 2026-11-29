@@ -359,7 +359,9 @@ while [ $i -lt ${#cands[@]} ]; do
   # (ADR-0150 across runs, #1504) The issue-to-file map is checked across runs too, after the claim so a concurrent pass sees
   # this issue held: an issue naming a file an open branch of another live run holds is STACKED on that branch (slicecut.py
   # cuts the branch there; the request names it with CUT FROM), and an issue whose holding branch is mid-land is HELD for a
-  # later pass. A check that cannot run filters nothing (as siblings.py below): its failure never holds a startable issue.
+  # later pass. A live run that cut its wave holds its files for the whole wave (#3127): an issue on such a file is HELD too,
+  # because a stack would enter another wave branch and both waves would conflict at the landing. A check that cannot run
+  # filters nothing (as siblings.py below): its failure never holds a startable issue.
   sc=$(python3 "$here/slicecut.py" decide "$F/issues.json" "$n" 2>/dev/null); src=$?
   case "$sc" in
     STACK\ *) cb=$(printf '%s\n' "$sc" | awk 'NR==1{print $3}'); cutp+=("$n"); cutb+=("$cb")
@@ -370,7 +372,9 @@ while [ $i -lt ${#cands[@]} ]; do
       [ -n "$cb" ] && nt="$nt; your branch already exists and is cut from $cb, which is not in ${SG_BASE:-the base} yet: build on those commits, and rebase onto no base branch";;
     HOLD\ *) # The claim stays `pending-$$` for the rest of the pass: a concurrent pass must see the issue held, not a gap
              # between the marker's removal and the end of this walk (release_pending drops it at EXIT, since nothing launched).
-      hf=$(printf '%s\n' "$sc" | awk 'NR==1{print $3}'); hp=$(printf '%s\n' "$sc" | awk 'NR==1{print $4}'); hr=$(printf '%s\n' "$sc" | awk 'NR==1{print $5}')
+             # A live run that cut its wave holds its file for the whole wave (#3127): the issue waits for that wave to land.
+      hf=$(printf '%s\n' "$sc" | awk 'NR==1{print $3}'); hp=$(printf '%s\n' "$sc" | awk 'NR==1{print $4}'); hr=$(printf '%s\n' "$sc" | awk 'NR==1{print $5}'); hw=$(printf '%s\n' "$sc" | awk 'NR==1{print $6}')
+      [ "$hr" = wave ] && hr="in the live wave of $hw, which has not landed"
       why_card "$n" held "$hf is held by $hp, which is $hr"
       echo "FRONTIER hold #$n: $hf is held by $hp, which is $hr (ADR-0150); it waits for a later run" >&2; continue;;
     *) [ "$src" = 0 ] || echo "FRONTIER NOTE slicecut.py failed ($src): no cross-run slice check for #$n" >&2;;

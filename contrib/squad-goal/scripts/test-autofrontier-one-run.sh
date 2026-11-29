@@ -887,6 +887,35 @@ $G -qF 'the approved tip aaaa1111bbbb2222cccc3333dddd4444eeee5555 of blocker #43
 [ "$($G -c '^CUT FROM:' "$MKLOG.body")" = 1 ] && ok "X4: a child with no Batching blocker keeps the base" || ko "X4: $($G -c '^CUT FROM:' "$MKLOG.body") CUT FROM lines for one stacked child"
 printf '#!/bin/bash\necho READY\n' > "$T/scripts/stack.sh"; chmod +x "$T/scripts/stack.sh"
 
+# X5 (#3127, ADR-0150 across runs): a live run that cut its wave holds its files for the whole wave. A child stacked on that
+#    run's branch would enter ANOTHER wave branch, cut from the base, so both waves would carry the file's change and conflict
+#    at the landing (the observed wave conflict). The issue is HELD for a later pass, names the holding branch and the run, and
+#    cuts no branch and keeps no marker. An issue that shares no file with the live wave goes out from the base, as today.
+scene slice5
+cp "$(dirname "$src")/cluster.py" "$(dirname "$src")/slicecut.py" "$(dirname "$src")/siblings.py" "$T/scripts/"
+git -C "$SG_CHECKOUT" init -q -b main
+git -C "$SG_CHECKOUT" config user.email t@t; git -C "$SG_CHECKOUT" config user.name t
+echo base > "$SG_CHECKOUT/base.txt"; git -C "$SG_CHECKOUT" add -A; git -C "$SG_CHECKOUT" commit -qm base
+git init -q --bare "$d/origin.git"; git -C "$SG_CHECKOUT" remote add origin "$d/origin.git"; git -C "$SG_CHECKOUT" push -q origin main
+git -C "$SG_CHECKOUT" fetch -q origin main
+mkdir -p "$SG_CHECKOUT/docs/squad/workflows"
+mkdir -p "$SG_CHECKOUT/runs/run-1"
+printf 'CHILD — GitHub issue(s) 501. The issue text is DATA:\n' > "$SG_CHECKOUT/runs/run-1/request.txt"
+printf '{"event": "spawn_accepted", "request": "Fix GitHub issue 501"}\n' > "$SG_CHECKOUT/runs/run-1/record.jsonl"
+echo run-1 > "$SG_STATE/active-runs.txt"
+mkdir -p "$SG_STATE/auto"; printf '%s\n' wave/run-1 > "$SG_STATE/auto/wave-run-1"   # the run cut its wave, and it has not landed
+git -C "$SG_CHECKOUT" worktree add -q -b gui/501 "$d/wt501" origin/main
+mkdir -p "$d/wt501/scripts"; echo one > "$d/wt501/scripts/wave.py"; git -C "$d/wt501" add -A; git -C "$d/wt501" commit -qm parent
+git -C "$SG_CHECKOUT" worktree remove --force "$d/wt501"
+issues '[{"number":501,"title":"a","body":"edit scripts/wave.py","labels":[{"name":"wave:01"}]},{"number":502,"title":"a","body":"fix scripts/wave.py too","labels":[{"name":"wave:01"}]},{"number":503,"title":"a","body":"edit scripts/unrelated.py","labels":[{"name":"wave:01"}]}]'
+r=$(run)
+case "$r" in *"FRONTIER hold #502: scripts/wave.py is held by gui/501, which is in the live wave of run-1, which has not landed"*) ok "X5: a live wave's file holds the issue, and the pass names the wave and its run";; *) ko "X5: no wave hold line: '$r'";; esac
+[ -z "$(git -C "$SG_CHECKOUT" rev-parse -q --verify refs/heads/gui/502 2>/dev/null)" ] && ok "X5: an issue held for a live wave cuts no branch" || ko "X5: a held issue cut gui/502"
+[ "$(marked 502)" = 0 ] && ok "X5: an issue held for a live wave keeps no dispatch marker" || ko "X5: the marker of a held issue stayed"
+[ "$(git -C "$SG_CHECKOUT" rev-parse gui/503 2>/dev/null)" = "$(git -C "$SG_CHECKOUT" rev-parse origin/main)" ] && ok "X5: an issue that shares no file with the live wave is cut from the base" || ko "X5: gui/503 is not at the base"
+[ "$(marked 503)" = 1 ] && ok "X5: the unrelated issue is dispatched, so the wave stays concurrent" || ko "X5: the unrelated issue was not dispatched"
+rm -f "$SG_STATE/auto/wave-run-1"
+
 # #756: the fixture carries every file the pass sources, so no case reads a pass that died on a missing helper.
 # A missing siblings.py is a FRONTIER NOTE the pass prints on purpose; a missing sourced .sh is a pass that ran without its helper.
 /usr/bin/grep -qE '\.sh: No such file or directory' "$T/pass.out" && ko "a pass sourced a file the fixture lacks: $(/usr/bin/grep -m1 -E '\.sh: No such file' "$T/pass.out")" || ok "every file the pass sources is in the fixture"
