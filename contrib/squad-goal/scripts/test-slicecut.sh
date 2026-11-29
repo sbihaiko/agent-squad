@@ -10,6 +10,8 @@
 #        makes exactly one of them cut from the base and the other stack on it.
 #   AC4  landing the parent moves the stacked branch onto the base (its base commits are in the base now), and a held
 #        issue proceeds: the next pass cuts it from the base.
+#   W1   (#3127) a live run whose work rides its wave branch declares its files through its issues' bodies: an issue that
+#        names one of them is deferred behind that wave, and an issue that names none is still cut from the base.
 # Offline and hermetic: a real git checkout with a bare origin, a fixture issue list, its own state and no network.
 # usage: bash test-slicecut.sh [slicecut.py]
 src=${1:-$(dirname "$0")/slicecut.py}; T=$(mktemp -d); fail=0
@@ -150,6 +152,26 @@ case "$out" in *"23"$'\t'*) ko "H1: an issue that shares no file with a live run
 done_run run-h
 out=$(python3 "$src" holds "$T/issues.json" 2>&1)
 [ -z "$out" ] && ok "H1: a run whose last verdict is in holds no file" || ko "H1: a finished run still holds: '$out'"
+
+# W1 (#3127): a wave in flight declares its files, and a later wave that names one of them is deferred. The work of a live
+#     run rides its wave branch (wave/<run>), not a per-issue work branch, so no gui/<issue> branch answers for it. Yet the
+#     run's request names its issues, and their bodies name the files: a candidate issue that shares one of them is HELD for
+#     a later pass, never cut from the base beside the wave. An issue that shares no file is still cut from the base.
+issues '[{"number":31,"title":"a","body":"edit scripts/shared.py","labels":[]},{"number":32,"title":"b","body":"fix scripts/shared.py too","labels":[]},{"number":33,"title":"c","body":"edit scripts/other.py","labels":[]}]'
+: > "$SG_STATE/active-runs.txt"; rm -f "$SG_STATE"/auto/disp-* "$SG_STATE"/auto/bug-*
+live_run run-w 31                                  # run-w is in flight: its request names #31, and #31 names scripts/shared.py
+printf 'wave/run-w\n' > "$SG_STATE/auto/wave-run-w"   # run-w cut its wave (wave.sh mark), so its work rides wave/run-w
+[ -z "$(tip gui/31)" ] && ok "W1: the wave run holds no per-issue work branch" || ko "W1: gui/31 exists, so this is not the wave case"
+out=$(decide 32)
+case "$out" in "HOLD gui/32 scripts/shared.py wave/run-w in-flight") ok "W1: an issue of a file a wave in flight declares is deferred, naming the wave";; *) ko "W1: not deferred behind the wave: '$out'";; esac
+[ -z "$(tip gui/32)" ] && ok "W1: the deferred issue cuts no branch beside the wave" || ko "W1: the deferred issue cut gui/32 at $(tip gui/32)"
+out=$(decide 33)
+case "$out" in "CUT gui/33 "*) ok "W1: an issue that shares no file with the wave is cut from the base, still concurrent";; *) ko "W1: the unrelated issue was not cut from the base: '$out'";; esac
+[ "$(tip gui/33)" = "$(base_tip)" ] && ok "W1: the unrelated branch starts at the base tip" || ko "W1: gui/33 at $(tip gui/33), base $(base_tip)"
+git -C "$co" branch -D gui/33 >/dev/null 2>&1
+done_run run-w                                     # the wave has landed: its files are free again
+out=$(decide 32)
+case "$out" in "CUT gui/32 "*) ok "W1: once the wave is over the deferred issue is cut from the base";; *) ko "W1: still deferred after the wave ended: '$out'";; esac
 
 rm -rf "$T"
 [ "$fail" = 0 ] && { echo "slicecut: all checks green"; exit 0; }

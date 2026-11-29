@@ -13,6 +13,9 @@ decide reads the open-issue list and, for each issue, prints one line:
   KEEP <branch> <sha>             the branch already exists: it is never moved, and no work of an earlier run is lost
   HOLD <branch> <file> <parent> mid-land
                                   the holding branch is mid-land: cut nothing now, and a later pass decides again
+  HOLD <branch> <file> wave/<run> in-flight
+                                  a live run names the file and rides its wave branch, so no per-issue branch answers:
+                                  cut nothing now, and a later pass decides again once that wave has landed
 A KEEP on a branch that sits on a live holder also prints `BASE <parent>`: the work belongs on that branch.
 
 Live means the issue a dispatch marker (auto/disp-<n>, auto/bug-<n>) holds, a run without a final verdict works it, or, for
@@ -154,6 +157,12 @@ def live_issues(by):
     return live
 
 
+def wave_in_flight(run):
+    """One when the run has cut its wave: auto/wave-<run> is the loop's record of it (wave.sh mark). A run in its launch
+    window has no wave yet, so its issue's branch is a decision in flight under the same lock, never a wave to wait for."""
+    return bool(run) and (AUTO / f"wave-{run}").exists()
+
+
 def mid_land(run):
     """The holding run's wave landing pass is alive (watch.sh writes auto/wland-<run>.busy). No run named means a marker
     only: nothing is landing."""
@@ -232,6 +241,7 @@ def decide(by, n):
     cand_files = files(n, by)
     b = branch_of(n)
     holders = []   # (issue, branch, tip, shared file, run name or "")
+    waves = []     # (issue, run, shared file): a live run with no per-issue branch, whose work rides its wave branch
     for h in sorted(by):
         if h == n:
             continue
@@ -240,7 +250,13 @@ def decide(by, n):
             continue
         hb, ht = branch_of(h), tip(branch_of(h))
         if not ht:
-            continue   # the holder's own decision is in flight under this lock; its branch is not cut yet
+            # (#3127) A live run keeps its children's commits on its wave branch (wave/<run>), and that branch is no
+            # per-issue work branch: no tip answers for a stack here. The run's request still names the issue, and the
+            # issue names the files, so the file is in flight. A later issue of that file waits for a later pass instead
+            # of cutting a second branch from the base beside the wave, which is the conflict the landing then pays.
+            if live.get(h) and wave_in_flight(live[h]):
+                waves.append((h, live[h], min(shared)))
+            continue   # a marker alone is a decision in flight under this lock; its branch is not cut yet
         # An open issue's existing branch is a holder even with no marker and no live run: the branch is the claim, so a
         # run that crashed or ended without landing it still holds its file. Without this, the issue is cut from the base
         # beside the branch -- the sibling conflict ADR-0150 rules out (#1504).
@@ -267,6 +283,10 @@ def decide(by, n):
     if holders:
         _, hb, _, f, _ = holders[0]
         print(f"HOLD {b} {f} {hb} mid-land")
+        return 0
+    if waves:
+        _, run, f = sorted(waves)[0]
+        print(f"HOLD {b} {f} wave/{run} in-flight")
         return 0
     base = base_tip()
     if not base:
