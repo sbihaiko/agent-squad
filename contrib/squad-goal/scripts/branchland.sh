@@ -2,7 +2,8 @@
 # usage: branchland.sh      one pass over the pushed work branches: land the ones whose check is green in `dev` by a fast-forward push.
 #
 # A work branch is `fix/<n>-…` or `gui/<n>-…` on the remote: it names its issue. The pass reads the check-run of the branch tip by
-# commit sha, and lands the branch in $SG_LAND_BRANCH (default dev) through ffland.sh, which rebases first when that branch moved.
+# commit sha, and lands the branch in $SG_LAND_BRANCH (default $SG_BASE, then dev) through ffland.sh, which rebases first when that
+# branch moved.
 # Then the issue is closed through the API, the one delivery comment is queued (cqflush.sh posts it), and the card moves to Done.
 #
 # A branch is landed when, and only when, it names an open issue, the review of its tip approved (#357),
@@ -21,7 +22,7 @@
 here="$(cd "$(dirname "$0")" && pwd)"
 export SG_GH_PASS=branchland
 SG_GHREAD="python3 $here/ghthrottle.py"; . "$here/ghcall.sh"; . "$here/address.sh"; . "$here/workbranches.sh"; . "$here/basecheck.sh"
-A="$SG_STATE/auto"; mkdir -p "$A"; land=${SG_LAND_BRANCH:-dev}; remote=${SG_LAND_REMOTE:-https://github.com/$SG_REPO.git}
+A="$SG_STATE/auto"; mkdir -p "$A"; land=${SG_LAND_BRANCH:-${SG_BASE:-dev}}; remote=${SG_LAND_REMOTE:-https://github.com/$SG_REPO.git}
 export GIT_TERMINAL_PROMPT=0
 cd "$SG_STATE" || exit 0
 # say <wait|refuse|conflict> <branch> <head> <kind> <reason>: one line per head and kind, kept as a marker so it is never repeated.
@@ -246,6 +247,12 @@ redfix() { local br=$1 sha=$2 line=$3 b ref full tip
 gh_land_stop && exit 0
 listed=$(date +%s)   # (#2571) before the list read: a marker written at or after it may name a branch pushed after the read
 sg_work_branches "$remote" || { echo "BRANCHLAND: $wb_err"; exit 0; }
+# (#3128) An explicitly configured base the remote does not hold is a startup error that names the branch: the pass lands nothing
+# and never retargets the landing in silence. The branch list already read proves it, so the check costs no second network call.
+if [ -n "${SG_LAND_BRANCH:-}" ]; then
+  case " $(printf '%s\n' "$wb_heads" | tr '\n' ' ') " in *" $land "*) ;;
+    *) echo "BRANCHLAND REFUSE base: SG_LAND_BRANCH=$land is not a branch of the remote; name an existing branch or unset it so the base follows SG_BASE=${SG_BASE:-dev}" >&2; exit 1;; esac
+fi
 # (#2571) A salvage branch that ends with no landing (deleted by hand, or its issue landed through another branch) leaves its
 # markers. They go once the remote has no such branch: a stale kept marker would hide the issue from janitor.py's STRANDED rule.
 # Only a salvage-marked key is swept: a wave or landing kept marker keeps its own life cycle.

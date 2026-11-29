@@ -9,7 +9,9 @@ d=${1:-$(cd "$(dirname "$0")" && pwd)}; T=$(mktemp -d); fail=0; ok() { echo "ok 
 G=/usr/bin/git; mkdir -p "$T/s" "$T/st/auto" "$T/bin" "$T/co/runs"
 cp "$d/issue_ledger.py" "$d/gate.sh" "$d/caps.sh" "$d/serial.sh" "$d/fast-gate.sh" "$d/base-battery.sh" "$d/branchland.sh" "$d/revformat.py" "$d/workbranches.sh" "$d/ffland.sh" "$d/landstatus.sh" "$d/address.sh" "$d/ghread.py" "$d/ghthrottle.py" "$d/drainpolicy.py" "$d/ghcall.sh" "$d/basecheck.sh" "$d/wave.sh" "$d/columnlimit.sh" "$d/wavepause.py" "$d/child_issues.py" "$d/autohunt.sh" "$T/s/" 2>/dev/null
 export SG_SQUAD=$(cd "$d/../../.." && pwd) SQUAD_CAPS_DIR=$T/caps   # a gate takes gate slots (#567): this repository's squad.caps and a throwaway budget
-printf 'export SG_STATE=%s SG_REPO=x/y SG_BASE=main SG_OWNER=o SG_PROJECT=3 SG_CHECKOUT=%s SG_LAND_REMOTE=%s/origin.git BOARD=%s/board.sh\n' "$T/st" "$T/co" "$T" "$T" > "$T/s/env.sh"
+# SG_LAND_BRANCH names dev for every case here, as the fixture did before #3128 made the default SG_BASE; a case that reads the
+# default sets SG_TEST_LAND_BRANCH empty, and the pass then lands into SG_BASE (main).
+printf 'export SG_STATE=%s SG_REPO=x/y SG_BASE=main SG_LAND_BRANCH=${SG_TEST_LAND_BRANCH-dev} SG_OWNER=o SG_PROJECT=3 SG_CHECKOUT=%s SG_LAND_REMOTE=%s/origin.git BOARD=%s/board.sh\n' "$T/st" "$T/co" "$T" "$T" > "$T/s/env.sh"
 printf '#!/bin/bash\necho "$*" >> "%s/board.log"\n' "$T" > "$T/board.sh"; chmod +x "$T/board.sh"
 $G init -q -b main "$T/co"; (cd "$T/co" && echo x > f && $G add f && $G -c user.email=a@b -c user.name=t commit -q -m init && $G branch -q dev)
 # The remote the landing pushes to: a bare copy with main and dev, and gui/7-x one commit ahead of dev. mkorigin rebuilds it per case.
@@ -726,5 +728,18 @@ reset; rm -f "$T/st/auto/branchland-fixpending-"*
 r=$(SG_GIT="$T/bin/deadgit" SG_BRANCH_LIST_PAUSE=0 CHECKS="$GREEN" bl)
 [ "$($O rev-parse dev)" = "$($O rev-parse main)" ] && ok "2323 a read that keeps failing lands nothing" || ko "2323 a dead read landed: '$r'"
 [ "$(printf '%s\n' "$r" | /usr/bin/grep -c 'BRANCHLAND: the remote branch list is not readable')" = 1 ] && ok "2323 a read that keeps failing names itself once" || ko "2323 the dead read's lines: '$r'"
+
+# #3128: with SG_LAND_BRANCH unset the landing base follows SG_BASE (main), never a bare dev. A repository whose base is main
+# holds no dev branch, so the old default pushed at a branch the remote does not have.
+reset; r=$(SG_TEST_LAND_BRANCH= CHECKS="$GREEN" bl)
+[ "$($O rev-parse main)" != "$($O rev-parse dev)" ] && ok "3128 the unset base lands in SG_BASE (main)" || ko "3128 no landing in main: '$r'"
+[ "$($O rev-parse dev)" = "$($G -C "$T/co" rev-parse dev)" ] && ok "3128 the unset base leaves dev where it was" || ko "3128 dev moved"
+case "$r" in *"BRANCHLAND LANDED gui/7-x"*) ok "3128 the landing line names the branch";; *) ko "3128 no landed line: '$r'";; esac
+# #3128: an explicitly configured base the remote does not hold is a startup error that names the branch: the pass lands nothing
+# and never retargets the landing in silence.
+reset; r=$(SG_TEST_LAND_BRANCH=no-such-base CHECKS="$GREEN" bl); rc=$?
+[ $rc = 1 ] && ok "3128 a missing explicit base fails the pass" || ko "3128 exit $rc on a missing base: '$r'"
+case "$r" in *"no-such-base"*) ok "3128 the startup error names the missing branch";; *) ko "3128 the error names no branch: '$r'";; esac
+[ "$($O rev-parse main)" = "$($G -C "$T/co" rev-parse main)" ] && [ "$($O rev-parse dev)" = "$($G -C "$T/co" rev-parse dev)" ] && ok "3128 a missing base lands nothing" || ko "3128 a missing base landed"
 
 rm -rf "$T"; exit $fail

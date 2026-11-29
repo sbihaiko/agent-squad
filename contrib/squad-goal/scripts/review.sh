@@ -43,7 +43,7 @@ else
 fi
 set -- "$(printf '%s' "$bm" | tr / _)" "$@"   # $pr is the branch key (the issue key, for a plan)
 pr=$1 iss=$2; p=$(mktemp); rd=$(mktemp -d); cfg="$(dirname "$0")/models.json"
-pbase=${SG_REVIEW_BASE:-${SG_LAND_BRANCH:-dev}}
+pbase=${SG_REVIEW_BASE:-${SG_LAND_BRANCH:-${SG_BASE:-dev}}}   # #3128: an unset base follows $SG_BASE, the branch the work starts from
 # #816: SG_REVIEW_EXCLUDE names path prefixes, space-separated, that leave every diff and file list the review reads. A tracked
 # file a hook regenerates (graphify-out/graph.json) once made a 33 MB prompt that every review model refused the same way.
 xdiff() { if [ -z "${SG_REVIEW_EXCLUDE:-}" ]; then cat; else awk -v x="$SG_REVIEW_EXCLUDE" 'BEGIN{n=split(x,p," ")}

@@ -15,7 +15,8 @@ mkdir -p "$T/bin" "$T/st/cq" "$T/s"; cp "$d/review.sh" "$d/loopbug.sh" "$d/revfo
 cp "$d/ghcall.sh" "$d/drainpolicy.py" "$d/ghread.py" "$d/branchreview.sh" "$d/branchfix.sh" "$d/childreview.sh" "$T/s/" 2>/dev/null
 printf '{"review_models":["claude:claude-opus-5-5"],"model_retry_budget":1,"review_timeout_seconds":60,"review_delta_max_lines":3000,"anthropic_models":[]}\n' > "$T/s/models.json"
 cat > "$T/s/env.sh" <<J
-SG_REPO=x/y; SG_STATE=$T/st; SG_BASE=main; SG_LAND_BRANCH=dev; SG_CHECKOUT=\${SG_CHECKOUT:-$T}; SG_REVIEW_RULES=CLAUDE.md; SG_CODING_RULES=CLAUDE.md
+SG_REPO=x/y; SG_STATE=$T/st; SG_BASE=main; SG_LAND_BRANCH=\${SG_TEST_LAND_BRANCH-dev}; SG_CHECKOUT=\${SG_CHECKOUT:-$T}; SG_REVIEW_RULES=CLAUDE.md; SG_CODING_RULES=CLAUDE.md
+# SG_TEST_LAND_BRANCH: unset keeps the fixture's explicit dev; set empty leaves SG_LAND_BRANCH unset, the case that reads the default (#3128).
 . "$T/s/address.sh"
 J
 cat > "$T/bin/gh" <<'J'
@@ -28,6 +29,8 @@ case "$*" in
   *compare/wave/run-1...gui/7-x*) echo '{"files":[{"filename":"W/a.cs"}]}';;
   *Accept*compare/dev...gui/7-x*) printf 'diff --git a/f b/f\n+branch-diff-line\n';;
   *compare/dev...gui/7-x*) echo '{"files":[{"filename":"UI/a.cs"}]}';;
+  *Accept*compare/main...gui/7-x*) printf 'diff --git a/f b/f\n+base-follow-diff\n';;
+  *compare/main...gui/7-x*) echo '{"files":[{"filename":"M/a.cs"}]}';;
   *Accept*compare*) printf 'diff --git a/f b/f\n+delta-line\n';;
   *compare*) echo '{"status":"ahead"}';;
   *issues/7*) echo '{"number":7,"title":"title","body":""}';;
@@ -187,4 +190,13 @@ out=$(SG_CHECKOUT="$T/no-such-checkout" SG_LAND_REMOTE="$T/rev-remote.git" bash 
 [ $rc = 0 ] && case "$out" in *"VERDICT: APPROVE"*) ok "unreadable: a by-patch read that cannot run leaves the normal review in charge";; *) ko "unreadable: '$out'";; esac \
   || ko "unreadable: exit $rc: '$out'"
 [ -e "$T/prompt" ] && ok "unreadable: the model still reviews the branch" || ko "unreadable: no model call"
+# 15) #3128: with no SG_REVIEW_BASE and no SG_LAND_BRANCH, the review base is SG_BASE, never a bare dev. A repository whose base
+#     is main holds no dev branch, so the old default read a base that does not exist and the diff was never the branch's own.
+: > "$T/gh.log"; rm -f "$T/st/cq/"* "$T/st/review-$key".* "$T/prompt"; echo eee555 > "$T/head"
+out=$(SG_TEST_LAND_BRANCH= bash "$T/s/branchreview.sh" gui/7-x 7 2>&1); rc=$?
+[ $rc = 0 ] && ok "3128: the review runs with no SG_LAND_BRANCH set" || ko "3128: branchreview exited $rc: $out"
+/usr/bin/grep -q "compare/main...gui/7-x" "$T/gh.log" && ok "3128: the review base follows SG_BASE (main)" || ko "3128: no main compare: $(cat "$T/gh.log")"
+! /usr/bin/grep -q "compare/dev...gui/7-x" "$T/gh.log" && ok "3128: the review never reads a bare dev" || ko "3128: a dev compare was made"
+/usr/bin/grep -q 'base-follow-diff' "$T/prompt" && ok "3128: the prompt carries the diff against main" || ko "3128: the prompt carries the wrong diff"
+[ "$(cat "$T/st/review-$key.base" 2>/dev/null)" = main ] && ok "3128: the base kept beside the verdict is main" || ko "3128: base kept '$(cat "$T/st/review-$key.base" 2>/dev/null)'"
 rm -rf "$T"; exit $fail
