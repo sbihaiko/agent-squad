@@ -151,6 +151,25 @@ done_run run-h
 out=$(python3 "$src" holds "$T/issues.json" 2>&1)
 [ -z "$out" ] && ok "H1: a run whose last verdict is in holds no file" || ko "H1: a finished run still holds: '$out'"
 
+# W1 (#3127): a live run that cut its wave holds its file for that whole wave, never for one branch. A child stacked on the
+#     run's branch would enter ANOTHER wave branch, which is cut from the base: both waves would then carry the file's change
+#     and conflict at the landing. So the issue is HELD, naming the run and its file, and no branch is cut. Without the wave
+#     marker the holding run is one branch alone, and the stack stays the answer (AC1).
+issues '[{"number":31,"title":"a","body":"edit scripts/wave.py","labels":[]},{"number":32,"title":"b","body":"fix scripts/wave.py too","labels":[]},{"number":33,"title":"c","body":"edit scripts/other-wave.py","labels":[]}]'
+: > "$SG_STATE/active-runs.txt"; rm -f "$SG_STATE"/auto/disp-* "$SG_STATE"/auto/wave-*
+live_run run-w 31; : > "$SG_STATE/auto/disp-31"; commit_on gui/31 scripts/wave.py wave-work
+printf '%s\n' wave/run-w > "$SG_STATE/auto/wave-run-w"   # wave.sh start cut the run's wave
+out=$(decide 32)
+case "$out" in "HOLD gui/32 scripts/wave.py gui/31 wave run-w") ok "W1: a live wave's file holds the issue for the whole wave";; *) ko "W1: not held for the live wave: '$out'";; esac
+[ -z "$(tip gui/32)" ] && ok "W1: an issue held for a live wave cuts no branch" || ko "W1: gui/32 was cut at $(tip gui/32)"
+out=$(decide 33)
+case "$out" in "CUT gui/33 "*) ok "W1: an issue that shares no file with the live wave is cut from the base";; *) ko "W1: an unrelated issue was not cut: '$out'";; esac
+rm -f "$SG_STATE/auto/wave-run-w"
+git -C "$co" branch -D gui/32 >/dev/null 2>&1   # no branch, so the next decision is a cut, not a KEEP
+git -C "$co" branch -D gui/33 >/dev/null 2>&1
+out=$(decide 32)
+case "$out" in "STACK gui/32 gui/31 "*) ok "W1: with no wave cut, the holding run stacks as before";; *) ko "W1: a run with no wave no longer stacks: '$out'";; esac
+
 rm -rf "$T"
 [ "$fail" = 0 ] && { echo "slicecut: all checks green"; exit 0; }
 echo "slicecut: FAILED"; exit 1

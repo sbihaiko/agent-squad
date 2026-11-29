@@ -13,14 +13,19 @@ decide reads the open-issue list and, for each issue, prints one line:
   KEEP <branch> <sha>             the branch already exists: it is never moved, and no work of an earlier run is lost
   HOLD <branch> <file> <parent> mid-land
                                   the holding branch is mid-land: cut nothing now, and a later pass decides again
+  HOLD <branch> <file> <parent> wave <run>
+                                  a live run that cut its wave holds the file: the issue waits for that wave to land, and a
+                                  stack would enter another wave branch and conflict at the landing (#3127)
 A KEEP on a branch that sits on a live holder also prints `BASE <parent>`: the work belongs on that branch.
 
 Live means the issue a dispatch marker (auto/disp-<n>, auto/bug-<n>) holds, a run without a final verdict works it, or, for
 a decision, a local branch of an open issue exists: the branch is the claim, so a holder whose run ended or crashed without
 a marker still holds its file. Release reads only the markers and the runs, never the branch alone, so it can move one.
 Mid-land means the holding run's wave landing pass is alive (auto/wland-<run>.busy, watch.sh). The rule is the one the
-owner set for #1504: stack when the holder is live and not landing, hold only while it is mid-land. Among the live holders
-of one file the parent is the deepest branch, the one that carries the line, never an older sibling beside it.
+owner set for #1504: stack when the holder is live and not landing, hold only while it is mid-land. A live run that cut its
+wave (auto/wave-<run>, wave.sh start) holds its files for the whole wave (#3127): a stack enters another wave branch, which is
+cut from the base, so both waves carry the change and conflict at the landing. Among the live holders of one file the parent
+is the deepest branch, the one that carries the line, never an older sibling beside it.
 
 Two dispatchers that decide at once must not both cut from the base. The decision and the branch it makes run under one
 lock (locks/slice-cut), and the branch is the claim: the facts are read again inside the lock, so the second decision sees
@@ -251,6 +256,14 @@ def decide(by, n):
         print(f"KEEP {b} {keep}")
         if stack:
             print(f"BASE {deepest(stack)[1]}")
+        return 0
+    # (#3127) A live run that cut its wave holds its files for the whole wave. A child stacked on that run's branch enters
+    # ANOTHER wave branch, which is cut from the base: both waves would carry the file's change and conflict at the landing.
+    # The issue waits for the wave to land, and the next pass cuts it from the base that carries the work.
+    wave = [x for x in stack if x[4] and (AUTO / f"wave-{x[4]}").exists()]
+    if wave:
+        h, hb, ht, f, hrun = deepest(wave)
+        print(f"HOLD {b} {f} {hb} wave {hrun}")
         return 0
     if stack:
         h, hb, ht, _, _ = deepest(stack)
