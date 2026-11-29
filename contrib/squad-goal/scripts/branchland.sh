@@ -2,7 +2,8 @@
 # usage: branchland.sh      one pass over the pushed work branches: land the ones whose check is green in `dev` by a fast-forward push.
 #
 # A work branch is `fix/<n>-…` or `gui/<n>-…` on the remote: it names its issue. The pass reads the check-run of the branch tip by
-# commit sha, and lands the branch in $SG_LAND_BRANCH (default dev) through ffland.sh, which rebases first when that branch moved.
+# commit sha, and lands the branch in $SG_LAND_BRANCH (default the profile's SG_BASE, then dev) through ffland.sh, which rebases
+# first when that branch moved. A base that does not exist fails the pass, with its name, before anything lands (#3128).
 # Then the issue is closed through the API, the one delivery comment is queued (cqflush.sh posts it), and the card moves to Done.
 #
 # A branch is landed when, and only when, it names an open issue, the review of its tip approved (#357),
@@ -21,7 +22,14 @@
 here="$(cd "$(dirname "$0")" && pwd)"
 export SG_GH_PASS=branchland
 SG_GHREAD="python3 $here/ghthrottle.py"; . "$here/ghcall.sh"; . "$here/address.sh"; . "$here/workbranches.sh"; . "$here/basecheck.sh"
-A="$SG_STATE/auto"; mkdir -p "$A"; land=${SG_LAND_BRANCH:-dev}; remote=${SG_LAND_REMOTE:-https://github.com/$SG_REPO.git}
+A="$SG_STATE/auto"; mkdir -p "$A"; land=${SG_LAND_BRANCH:-${SG_BASE:-dev}}; remote=${SG_LAND_REMOTE:-https://github.com/$SG_REPO.git}
+# (#3128) The base is the profile's SG_BASE when no SG_LAND_BRANCH names one, never a literal dev the repository may not hold.
+# The base must resolve to a commit before the pass lands anything: a base that does not exist fails here, naming it, and
+# never falls back to another target. Only GitHub's own refusal proves it missing; a read that reaches no verdict proves
+# nothing and leaves the pass to its own reads.
+bo=$(gh_api "repos/$SG_REPO/commits/$land" -q .sha 2>&1); brc=$?
+if [ "$brc" = 2 ] && printf '%s' "$bo" | /usr/bin/grep -q 'Not Found'; then
+  echo "BRANCHLAND REFUSE: the base $land does not exist in $SG_REPO; name an existing branch in SG_LAND_BRANCH or SG_BASE" >&2; exit 1; fi
 export GIT_TERMINAL_PROMPT=0
 cd "$SG_STATE" || exit 0
 # say <wait|refuse|conflict> <branch> <head> <kind> <reason>: one line per head and kind, kept as a marker so it is never repeated.

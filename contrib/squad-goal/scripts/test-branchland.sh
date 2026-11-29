@@ -9,7 +9,7 @@ d=${1:-$(cd "$(dirname "$0")" && pwd)}; T=$(mktemp -d); fail=0; ok() { echo "ok 
 G=/usr/bin/git; mkdir -p "$T/s" "$T/st/auto" "$T/bin" "$T/co/runs"
 cp "$d/issue_ledger.py" "$d/gate.sh" "$d/caps.sh" "$d/serial.sh" "$d/fast-gate.sh" "$d/base-battery.sh" "$d/branchland.sh" "$d/revformat.py" "$d/workbranches.sh" "$d/ffland.sh" "$d/landstatus.sh" "$d/address.sh" "$d/ghread.py" "$d/ghthrottle.py" "$d/drainpolicy.py" "$d/ghcall.sh" "$d/basecheck.sh" "$d/wave.sh" "$d/columnlimit.sh" "$d/wavepause.py" "$d/child_issues.py" "$d/autohunt.sh" "$T/s/" 2>/dev/null
 export SG_SQUAD=$(cd "$d/../../.." && pwd) SQUAD_CAPS_DIR=$T/caps   # a gate takes gate slots (#567): this repository's squad.caps and a throwaway budget
-printf 'export SG_STATE=%s SG_REPO=x/y SG_BASE=main SG_OWNER=o SG_PROJECT=3 SG_CHECKOUT=%s SG_LAND_REMOTE=%s/origin.git BOARD=%s/board.sh\n' "$T/st" "$T/co" "$T" "$T" > "$T/s/env.sh"
+printf 'export SG_STATE=%s SG_REPO=x/y SG_BASE=${SG_BASE-main} SG_LAND_BRANCH=${SG_LAND_BRANCH-dev} SG_OWNER=o SG_PROJECT=3 SG_CHECKOUT=%s SG_LAND_REMOTE=%s/origin.git BOARD=%s/board.sh\n' "$T/st" "$T/co" "$T" "$T" > "$T/s/env.sh"
 printf '#!/bin/bash\necho "$*" >> "%s/board.log"\n' "$T" > "$T/board.sh"; chmod +x "$T/board.sh"
 $G init -q -b main "$T/co"; (cd "$T/co" && echo x > f && $G add f && $G -c user.email=a@b -c user.name=t commit -q -m init && $G branch -q dev)
 # The remote the landing pushes to: a bare copy with main and dev, and gui/7-x one commit ahead of dev. mkorigin rebuilds it per case.
@@ -28,6 +28,8 @@ case "\$*" in
   *"issues(states: OPEN"*) n=\$(for x in \${OPEN:-7}; do printf '{"number":%s,"title":"t","body":"","state":"OPEN"},' "\$x"; done); [ -n "\${LANDBUG:-}" ] && n="\$n{\"number\":\$LANDBUG,\"title\":\"t\",\"body\":\"\",\"state\":\"OPEN\",\"labels\":{\"nodes\":[{\"name\":\"\${LANDBUG_LABEL:-loop-bug:landing}\"}]}},"; echo "{\"data\":{\"repository\":{\"issues\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[\${n%,}]}}}}";;
   *"/actions/runs/"*"/jobs"*) echo '{"total_count":1,"jobs":[{"name":"check (3.11)","status":"completed","conclusion":"failure","steps":[{"name":"Run tests","number":1,"conclusion":"failure"}]}]}';;
   *"/check-runs"*) d=\$(/usr/bin/git -C $T/origin.git rev-parse -q --verify refs/heads/dev); x=\${CHECKS:-{\"check_runs\":[]\}}; case "\$*" in *"/commits/\$d/"*) x=\${BASECHECKS:-\$x};; esac; echo "\$x";;
+  *"commits/nope"*) echo '{"message":"Not Found","documentation_url":"https://docs.github.com/rest/commits/commits","status":"404"}'; exit 1;;
+  *"commits/main"*|*"commits/dev"*) echo '{"sha":"stub"}';;
   *"issues/8/labels"*) [ -z "\${LABELFAIL:-}" ] || exit 1;;
   *"issues/7/comments"*) cat > "$T/comment.body"; echo '{"id":1}';;
   *"issues/7"*) echo '{"number":7,"state":"closed"}';;
@@ -727,4 +729,16 @@ r=$(SG_GIT="$T/bin/deadgit" SG_BRANCH_LIST_PAUSE=0 CHECKS="$GREEN" bl)
 [ "$($O rev-parse dev)" = "$($O rev-parse main)" ] && ok "2323 a read that keeps failing lands nothing" || ko "2323 a dead read landed: '$r'"
 [ "$(printf '%s\n' "$r" | /usr/bin/grep -c 'BRANCHLAND: the remote branch list is not readable')" = 1 ] && ok "2323 a read that keeps failing names itself once" || ko "2323 the dead read's lines: '$r'"
 
+# (#3128) With no SG_LAND_BRANCH, the landing branch is the profile's SG_BASE, never a literal dev.
+reset; tip=$($O rev-parse gui/7-x); dev0=$($O rev-parse dev)
+r=$(SG_LAND_BRANCH= SG_BASE=main CHECKS="$GREEN" bl)
+[ "$($O rev-parse main)" = "$tip" ] && ok "3128 the landing follows SG_BASE when SG_LAND_BRANCH is unset" || ko "3128 main did not move: '$r'"
+[ "$($O rev-parse dev)" = "$dev0" ] && ok "3128 dev stays where it was" || ko "3128 dev moved"
+case "$r" in *"BRANCHLAND LANDED gui/7-x"*) ok "3128 the pass says it landed";; *) ko "3128 no landed line: '$r'";; esac
+# (#3128) An explicitly configured base that does not exist fails at startup, names the branch, and lands nothing.
+reset; main0=$($O rev-parse main); dev0=$($O rev-parse dev)
+r=$(SG_LAND_BRANCH= SG_BASE=nope CHECKS="$GREEN" bl); rc=$?
+[ $rc != 0 ] && ok "3128 a base that does not exist fails the pass" || ko "3128 exit 0: '$r'"
+case "$r" in *nope*) ok "3128 the error names the branch";; *) ko "3128 the error names no branch: '$r'";; esac
+[ "$($O rev-parse main)" = "$main0" ] && [ "$($O rev-parse dev)" = "$dev0" ] && ok "3128 nothing lands on a base that does not exist" || ko "3128 something landed"
 rm -rf "$T"; exit $fail

@@ -15,7 +15,7 @@ mkdir -p "$T/bin" "$T/st/cq" "$T/s"; cp "$d/review.sh" "$d/loopbug.sh" "$d/revfo
 cp "$d/ghcall.sh" "$d/drainpolicy.py" "$d/ghread.py" "$d/branchreview.sh" "$d/branchfix.sh" "$d/childreview.sh" "$T/s/" 2>/dev/null
 printf '{"review_models":["claude:claude-opus-5-5"],"model_retry_budget":1,"review_timeout_seconds":60,"review_delta_max_lines":3000,"anthropic_models":[]}\n' > "$T/s/models.json"
 cat > "$T/s/env.sh" <<J
-SG_REPO=x/y; SG_STATE=$T/st; SG_BASE=main; SG_LAND_BRANCH=dev; SG_CHECKOUT=\${SG_CHECKOUT:-$T}; SG_REVIEW_RULES=CLAUDE.md; SG_CODING_RULES=CLAUDE.md
+SG_REPO=x/y; SG_STATE=$T/st; SG_BASE=\${SG_BASE-main}; SG_LAND_BRANCH=\${SG_LAND_BRANCH-dev}; SG_CHECKOUT=\${SG_CHECKOUT:-$T}; SG_REVIEW_RULES=CLAUDE.md; SG_CODING_RULES=CLAUDE.md
 . "$T/s/address.sh"
 J
 cat > "$T/bin/gh" <<'J'
@@ -24,10 +24,14 @@ printf '%s\n' "gh $*" >> "$GHLOG"
 case "$*" in
   *commits/gui/7-x*) echo "{\"sha\":\"$(cat "$GHHEAD")\"}";;   # the door reads JSON and applies -q itself
   *commits/gui/8-x*) echo "{\"sha\":\"$(cat "$GHHEAD")\"}";;
+  *commits/main*) echo "{\"sha\":\"$(cat "$GHHEAD")\"}";;   # #3128: the base the profile names exists
+  *commits/nope*) echo '{"message":"Not Found","documentation_url":"https://docs.github.com/rest/commits/commits","status":"404"}'; exit 1;;
   *Accept*compare/wave/run-1...gui/7-x*) printf 'diff --git a/f b/f\n+wave-only-child-diff\n';;
   *compare/wave/run-1...gui/7-x*) echo '{"files":[{"filename":"W/a.cs"}]}';;
   *Accept*compare/dev...gui/7-x*) printf 'diff --git a/f b/f\n+branch-diff-line\n';;
   *compare/dev...gui/7-x*) echo '{"files":[{"filename":"UI/a.cs"}]}';;
+  *Accept*compare/main...gui/7-x*) printf 'diff --git a/f b/f\n+main-base-diff\n';;
+  *compare/main...gui/7-x*) echo '{"files":[{"filename":"M/a.cs"}]}';;
   *Accept*compare*) printf 'diff --git a/f b/f\n+delta-line\n';;
   *compare*) echo '{"status":"ahead"}';;
   *issues/7*) echo '{"number":7,"title":"title","body":""}';;
@@ -187,4 +191,18 @@ out=$(SG_CHECKOUT="$T/no-such-checkout" SG_LAND_REMOTE="$T/rev-remote.git" bash 
 [ $rc = 0 ] && case "$out" in *"VERDICT: APPROVE"*) ok "unreadable: a by-patch read that cannot run leaves the normal review in charge";; *) ko "unreadable: '$out'";; esac \
   || ko "unreadable: exit $rc: '$out'"
 [ -e "$T/prompt" ] && ok "unreadable: the model still reviews the branch" || ko "unreadable: no model call"
+# 15) #3128: with no SG_REVIEW_BASE and no SG_LAND_BRANCH, the base is the profile's SG_BASE, never a literal dev.
+echo aaa111 > "$T/head"; rm -f "$T/st/review-gui_7-x".* "$T/st/cq/"* "$T/prompt"; : > "$T/gh.log"
+out=$(SG_BASE=main SG_LAND_BRANCH= bash "$T/s/branchreview.sh" gui/7-x 7 2>&1); rc=$?
+[ $rc = 0 ] && ok "sg_base: the review runs with SG_BASE as its base" || ko "sg_base: branchreview exited $rc: $out"
+/usr/bin/grep -q "compare/main...gui/7-x" "$T/gh.log" && /usr/bin/grep -q "main-base-diff" "$T/prompt" && ok "sg_base: the diff is read against main" || ko "sg_base: no main diff in the prompt"
+! /usr/bin/grep -q "compare/dev...gui/7-x" "$T/gh.log" && ok "sg_base: no diff is read against dev" || ko "sg_base: a dev diff was read: $(/usr/bin/grep 'compare/dev' "$T/gh.log")"
+[ "$(cat "$T/st/review-gui_7-x.base" 2>/dev/null)" = main ] && ok "sg_base: the base kept beside the verdict is main" || ko "sg_base: base '$(cat "$T/st/review-gui_7-x.base" 2>/dev/null)'"
+# 16) #3128: an explicitly configured base that does not exist fails at startup, names the branch, and changes no target.
+rm -f "$T/st/review-gui_7-x".* "$T/st/cq/"* "$T/prompt"; : > "$T/gh.log"
+out=$(SG_BASE=nope SG_LAND_BRANCH= bash "$T/s/branchreview.sh" gui/7-x 7 2>&1); rc=$?
+[ $rc != 0 ] && ok "missing base: the review refuses a base that does not exist" || ko "missing base: exit $rc, '$out'"
+case "$out" in *nope*) ok "missing base: the error names the branch";; *) ko "missing base: the error names no branch: '$out'";; esac
+[ ! -e "$T/prompt" ] && ok "missing base: no model is called for a base that does not exist" || ko "missing base: a model was called"
+! /usr/bin/grep -q "compare/" "$T/gh.log" && ok "missing base: no diff read falls back to another target" || ko "missing base: a compare read ran: $(/usr/bin/grep compare/ "$T/gh.log")"
 rm -rf "$T"; exit $fail

@@ -1,7 +1,8 @@
 #!/bin/bash
 export SG_GH_PASS=${SG_GH_PASS:-branchreview}
 # usage: branchreview.sh [repo] <branch> <issue>   review a pushed work branch, with no pull request (#357)
-# The review reads the diff of the branch against $SG_REVIEW_BASE (default $SG_LAND_BRANCH, dev), through review.sh --branch.
+# The review reads the diff of the branch against $SG_REVIEW_BASE (default $SG_LAND_BRANCH, then the profile's SG_BASE, then
+# dev), through review.sh --branch. A base that does not exist fails here, with its name, before any diff is read (#3128).
 # Its findings go to the one status comment of the issue: a queue file of the status kind, which cqflush.sh edits in place, so a
 # second round edits the comment and posts no new one. The verdict stays in $SG_STATE/review-<branch with / as _>.md beside the
 # reviewed sha, and the base it was read against in review-<key>.base; branchland.sh waits for an APPROVE there, and wave.sh's
@@ -10,8 +11,16 @@ export SG_GH_PASS=${SG_GH_PASS:-branchreview}
 # Prints one line: `<branch> <sha9> <verdict>`.
 . "$(dirname "$0")/env.sh"; . "$(dirname "$0")/ghcall.sh"; repo=$SG_REPO; [ "$#" = 3 ] && { repo=$1; shift; }   # a branch name holds a /, so the repo is told by the argument count
 br=$1 iss=$2; key=$(printf '%s' "$br" | tr / _)
-base=${SG_REVIEW_BASE:-${SG_LAND_BRANCH:-dev}}; export SG_REVIEW_BASE=$base   # the diff is taken against this ref: the wave branch for a child of a wave
+# (#3128) The base is the wave branch for a child of a wave, else the landing branch, else the profile's SG_BASE: a profile
+# that delivers in main reads its diffs against main, never a literal dev the repository may not hold.
+base=${SG_REVIEW_BASE:-${SG_LAND_BRANCH:-${SG_BASE:-dev}}}; export SG_REVIEW_BASE=$base
 sha=$(gh_api repos/$repo/commits/$br -q .sha)
+# (#3128) The base must resolve to a commit before any diff is read: a base that does not exist fails here, naming it, and
+# never falls back to another target. Only GitHub's own refusal proves it missing; a read that reaches no verdict proves
+# nothing and leaves the review in charge.
+bo=$(gh_api repos/$repo/commits/$base -q .sha 2>&1); brc=$?
+if [ "$brc" = 2 ] && printf '%s' "$bo" | /usr/bin/grep -q 'Not Found'; then
+  echo "BRANCHREVIEW REFUSE $br: the base $base does not exist in $repo; name an existing branch in SG_REVIEW_BASE, SG_LAND_BRANCH or SG_BASE" >&2; exit 1; fi
 # (#2310) A branch whose head carries no commit the base does not already hold by patch has no work of its own: the review
 # would approve an empty change, the landing can add nothing, and the frontier skips the issue while the branch stays open.
 # The check reads the two refs in the checkout, as branchland reads its base there, and it reads both: a fetch that brings
