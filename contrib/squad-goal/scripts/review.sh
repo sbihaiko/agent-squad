@@ -3,7 +3,8 @@
 # usage: review.sh [repo] --branch <branch> <issue>  -> $SG_STATE/review-<branch with / as _>.md, first line "VERDICT: APPROVE|CHANGES"  (#357)
 #        review.sh [repo] --worktree <base-ref> <issue>  the same review of the work in this worktree (#448)
 #        review.sh [repo] --plan <issue>  the plan review of a loop defect: the issue alone, no branch, no diff (ADR-0171, #1358)
-# A work branch is the unit of work: the review reads the diff of the branch against $SG_LAND_BRANCH (default dev), the head is
+# A work branch is the unit of work: the review reads the diff of the branch against $SG_LAND_BRANCH, else the profile's $SG_BASE
+# (dev when neither is set), and a base the repository does not hold fails, naming it (#3128). The head is
 # the branch tip, and every file it keeps (.md, .sha, .err) is named by the branch with each / written as _. branchland.sh reads them.
 # `--worktree` is the same review of a branch that is on no remote at all: the head is HEAD, the diff is against <base-ref>
 # (the wave branch of a run child), and the file names are the branch's, so the child's entry finds them.
@@ -43,7 +44,7 @@ else
 fi
 set -- "$(printf '%s' "$bm" | tr / _)" "$@"   # $pr is the branch key (the issue key, for a plan)
 pr=$1 iss=$2; p=$(mktemp); rd=$(mktemp -d); cfg="$(dirname "$0")/models.json"
-pbase=${SG_REVIEW_BASE:-${SG_LAND_BRANCH:-dev}}
+pbase=${SG_REVIEW_BASE:-${SG_LAND_BRANCH:-${SG_BASE:-dev}}}
 # #816: SG_REVIEW_EXCLUDE names path prefixes, space-separated, that leave every diff and file list the review reads. A tracked
 # file a hook regenerates (graphify-out/graph.json) once made a 33 MB prompt that every review model refused the same way.
 xdiff() { if [ -z "${SG_REVIEW_EXCLUDE:-}" ]; then cat; else awk -v x="$SG_REVIEW_EXCLUDE" 'BEGIN{n=split(x,p," ")}
@@ -73,6 +74,14 @@ else
   deltadiff() { git -C "$wt" diff "$1"...HEAD 2>/dev/null | xdiff; }
   tipdiff() { git -C "$wt" diff "$wbase"...HEAD 2>/dev/null | xdiff; }
   filesof() { git -C "$wt" diff --name-only "$wbase"...HEAD 2>/dev/null | xfiles; }
+fi
+# (#3128) The base a --branch review reads against is the profile's own when nothing names another one, so a repository whose
+# base is main is never reviewed against a dev it does not hold. A base named explicitly -- SG_REVIEW_BASE or SG_LAND_BRANCH --
+# that the repository does not hold fails here, naming the branch, before any model runs: the review never reads a diff
+# against another branch in its place.
+if [ "$mode" = --branch ] && { [ -n "${SG_REVIEW_BASE:-}" ] || [ -n "${SG_LAND_BRANCH:-}" ]; } && sg_branch_unreadable "$repo" "$pbase"; then
+  echo "REVIEW $lbl: the base branch $pbase is not readable in $repo; name a branch the repository holds, and the review reads that one" >&2
+  exit 2
 fi
 # #624: one review of a branch at a time. runreview.sh and childcc.py both review a child through childreview.sh, and two
 # chains on the same files read each other's answer: one chain's BLOCKED line became the other model's MODEL_FORMAT, or a

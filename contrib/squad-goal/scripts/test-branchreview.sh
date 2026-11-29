@@ -10,12 +10,12 @@
 # A child of the loop is reviewed by its own run (#601): runreview.sh wraps childreview.sh as the run's review gate.
 # usage: bash test-branchreview.sh [scripts dir]
 d=${1:-$(cd "$(dirname "$0")" && pwd)}; T=$(mktemp -d); fail=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fail=1; }
-unset SG_REVIEW_BASE SG_CHECKOUT SG_LAND_REMOTE   # each case decides the base and the checkout the review reads; an ambient one from a live loop must not
+unset SG_REVIEW_BASE SG_CHECKOUT SG_LAND_REMOTE SG_BASE SG_LAND_BRANCH   # each case decides the base and the checkout the review reads; an ambient one from a live loop must not
 mkdir -p "$T/bin" "$T/st/cq" "$T/s"; cp "$d/review.sh" "$d/loopbug.sh" "$d/revformat.py" "$d/address.sh" "$d/modelreg.py" "$d/registry.json" "$T/s/"; : > "$T/s/codex-reset.py"
 cp "$d/ghcall.sh" "$d/drainpolicy.py" "$d/ghread.py" "$d/branchreview.sh" "$d/branchfix.sh" "$d/childreview.sh" "$T/s/" 2>/dev/null
 printf '{"review_models":["claude:claude-opus-5-5"],"model_retry_budget":1,"review_timeout_seconds":60,"review_delta_max_lines":3000,"anthropic_models":[]}\n' > "$T/s/models.json"
 cat > "$T/s/env.sh" <<J
-SG_REPO=x/y; SG_STATE=$T/st; SG_BASE=main; SG_LAND_BRANCH=dev; SG_CHECKOUT=\${SG_CHECKOUT:-$T}; SG_REVIEW_RULES=CLAUDE.md; SG_CODING_RULES=CLAUDE.md
+SG_REPO=x/y; SG_STATE=$T/st; SG_BASE=\${SG_BASE:-main}; SG_LAND_BRANCH=\${SG_LAND_BRANCH-dev}; SG_CHECKOUT=\${SG_CHECKOUT:-$T}; SG_REVIEW_RULES=CLAUDE.md; SG_CODING_RULES=CLAUDE.md
 . "$T/s/address.sh"
 J
 cat > "$T/bin/gh" <<'J'
@@ -32,6 +32,8 @@ case "$*" in
   *compare*) echo '{"status":"ahead"}';;
   *issues/7*) echo '{"number":7,"title":"title","body":""}';;
   *issues/8*) echo '{"number":8,"title":"title","body":""}';;
+  *branches/sg-missing*) printf '{"message":"Branch not found","status":"404"}'; exit 1;;
+  *branches/*) echo '{"name":"br"}';;
   *) echo stub;;
 esac
 J
@@ -187,4 +189,19 @@ out=$(SG_CHECKOUT="$T/no-such-checkout" SG_LAND_REMOTE="$T/rev-remote.git" bash 
 [ $rc = 0 ] && case "$out" in *"VERDICT: APPROVE"*) ok "unreadable: a by-patch read that cannot run leaves the normal review in charge";; *) ko "unreadable: '$out'";; esac \
   || ko "unreadable: exit $rc: '$out'"
 [ -e "$T/prompt" ] && ok "unreadable: the model still reviews the branch" || ko "unreadable: no model call"
+# 15) #3128: with SG_LAND_BRANCH and SG_REVIEW_BASE unset, the review base follows the profile's SG_BASE. A repository whose
+#     base is main is reviewed against main, and main is the base kept beside the verdict.
+echo aaa111 > "$T/head"; rm -f "$T/st/review-gui_7-x".* "$T/st/cq/"* "$T/prompt"; : > "$T/gh.log"
+out=$(SG_BASE=main SG_LAND_BRANCH= SG_REVIEW_BASE= SG_CHECKOUT="$T/no-such-checkout" SG_LAND_REMOTE="$T/rev-remote.git" bash "$T/s/branchreview.sh" gui/7-x 7 2>&1); rc=$?
+[ $rc = 0 ] && ok "base default: the review runs with no SG_LAND_BRANCH and no SG_REVIEW_BASE" || ko "base default: exit $rc: '$out'"
+/usr/bin/grep -q "compare/main...gui/7-x" "$T/gh.log" && ok "base default: the diff is read against SG_BASE (main)" || ko "base default: no main compare: $(/usr/bin/grep compare "$T/gh.log")"
+! /usr/bin/grep -q "compare/dev...gui/7-x" "$T/gh.log" && ok "base default: no dev compare" || ko "base default: a dev compare was made"
+[ "$(cat "$T/st/review-gui_7-x.base" 2>/dev/null)" = main ] && ok "base default: the base beside the verdict is main" || ko "base default: base kept '$(cat "$T/st/review-gui_7-x.base" 2>/dev/null)'"
+# 16) #3128: a configured base the repository does not hold fails with a clear error that names the branch, and the review
+#     never falls back to another branch: no diff is read and no model runs.
+rm -f "$T/st/review-gui_7-x".* "$T/st/cq/"* "$T/prompt"; : > "$T/gh.log"
+out=$(SG_REVIEW_BASE=sg-missing SG_LAND_BRANCH= SG_CHECKOUT="$T/no-such-checkout" SG_LAND_REMOTE="$T/rev-remote.git" bash "$T/s/branchreview.sh" gui/7-x 7 2>&1); rc=$?
+[ $rc != 0 ] && case "$out" in *"sg-missing"*) ok "base missing: the review fails and names the branch";; *) ko "base missing: the error names no branch: '$out'";; esac || ko "base missing: the review exited 0: '$out'"
+! /usr/bin/grep -qE "compare/(dev|main)\.\.\." "$T/gh.log" && ok "base missing: no other base is read in its place" || ko "base missing: another base was read: $(/usr/bin/grep compare "$T/gh.log")"
+[ ! -e "$T/prompt" ] && ok "base missing: no model reviews a diff against another base" || ko "base missing: a model ran"
 rm -rf "$T"; exit $fail

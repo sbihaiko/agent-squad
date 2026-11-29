@@ -557,3 +557,8 @@ gh_send() {
   if [ -n "$q" ]; then printf '%s' "$o" | jq -r "$q" || return 1; else printf '%s' "$o"; fi
   return 0
 }
+
+# sg_branch_unreadable <repo> <branch>: 0 when the repository cannot be read for that branch -- GitHub refused the read, or
+# no verdict reached. A base nobody can read is no base that approved a diff, so a caller that names one explicitly fails
+# here instead of reading another branch in its place (#3128).
+sg_branch_unreadable() { ! gh_api "repos/$1/branches/$2" -q .name >/dev/null 2>&1; }

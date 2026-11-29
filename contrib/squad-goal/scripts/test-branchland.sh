@@ -5,11 +5,12 @@
 # usage: bash test-branchland.sh [scripts dir]
 unset SG_SERIAL_HELD   # a gate inside a gate hands the lock name down; this suite takes its own gate lock, so its wait is proved
 unset SG_BOARD_VOCAB   # the loop's shipped vocabulary (Closed, not Done) is ambient in a live shell; this suite expects the default
+unset SG_BASE SG_LAND_BRANCH   # the base a case reads is the fixture's or the case's own, never a live loop's (#3128)
 d=${1:-$(cd "$(dirname "$0")" && pwd)}; T=$(mktemp -d); fail=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fail=1; }
 G=/usr/bin/git; mkdir -p "$T/s" "$T/st/auto" "$T/bin" "$T/co/runs"
 cp "$d/issue_ledger.py" "$d/gate.sh" "$d/caps.sh" "$d/serial.sh" "$d/fast-gate.sh" "$d/base-battery.sh" "$d/branchland.sh" "$d/revformat.py" "$d/workbranches.sh" "$d/ffland.sh" "$d/landstatus.sh" "$d/address.sh" "$d/ghread.py" "$d/ghthrottle.py" "$d/drainpolicy.py" "$d/ghcall.sh" "$d/basecheck.sh" "$d/wave.sh" "$d/columnlimit.sh" "$d/wavepause.py" "$d/child_issues.py" "$d/autohunt.sh" "$T/s/" 2>/dev/null
 export SG_SQUAD=$(cd "$d/../../.." && pwd) SQUAD_CAPS_DIR=$T/caps   # a gate takes gate slots (#567): this repository's squad.caps and a throwaway budget
-printf 'export SG_STATE=%s SG_REPO=x/y SG_BASE=main SG_OWNER=o SG_PROJECT=3 SG_CHECKOUT=%s SG_LAND_REMOTE=%s/origin.git BOARD=%s/board.sh\n' "$T/st" "$T/co" "$T" "$T" > "$T/s/env.sh"
+printf 'export SG_STATE=%s SG_REPO=x/y SG_BASE=${SG_BASE-main} SG_LAND_BRANCH=${SG_LAND_BRANCH-dev} SG_OWNER=o SG_PROJECT=3 SG_CHECKOUT=%s SG_LAND_REMOTE=%s/origin.git BOARD=%s/board.sh\n' "$T/st" "$T/co" "$T" "$T" > "$T/s/env.sh"
 printf '#!/bin/bash\necho "$*" >> "%s/board.log"\n' "$T" > "$T/board.sh"; chmod +x "$T/board.sh"
 $G init -q -b main "$T/co"; (cd "$T/co" && echo x > f && $G add f && $G -c user.email=a@b -c user.name=t commit -q -m init && $G branch -q dev)
 # The remote the landing pushes to: a bare copy with main and dev, and gui/7-x one commit ahead of dev. mkorigin rebuilds it per case.
@@ -71,6 +72,14 @@ ls "$T/st/cq/"x__y#7-delivery~* >/dev/null 2>&1 && ok "the one delivery comment 
 /usr/bin/grep -q "issues/7/comments" "$T/gh.log" && ko "the pass posted the comment itself" || ok "the pass posts no comment itself (the flush does)"
 /usr/bin/grep -q "o 3 Done 7" "$T/board.log" 2>/dev/null && ok "the card moves to Done" || ko "no Done move: $(cat "$T/board.log" 2>&1)"
 /usr/bin/grep -qE "pulls/[0-9]+/merge|pr merge" "$T/gh.log" && ko "a merge API call was made" || ok "no merge API call"
+# #3128: with no SG_LAND_BRANCH the pass lands into the profile's SG_BASE, never into a dev the repository may not hold.
+reset; r=$(SG_LAND_BRANCH= SG_BASE=main CHECKS="$GREEN" bash "$T/s/branchland.sh" 2>&1)
+[ "$($O rev-parse main)" != "$($G -C "$T/co" rev-parse main)" ] && ok "base default: with SG_LAND_BRANCH unset the branch lands in SG_BASE (main)" || ko "base default: main did not move: '$r'"
+[ "$($O rev-parse dev)" = "$($G -C "$T/co" rev-parse main)" ] && ok "base default: dev does not move" || ko "base default: dev moved: '$r'"
+# #3128: a configured base the remote does not hold fails at the start, names the branch, and lands nothing into another branch.
+reset; r=$(SG_LAND_BRANCH= SG_BASE=nope CHECKS="$GREEN" bash "$T/s/branchland.sh" 2>&1); rc=$?
+[ $rc != 0 ] && case "$r" in *"nope"*) ok "base missing: the pass fails and names nope";; *) ko "base missing: the failure names no branch: '$r'";; esac || ko "base missing: the pass exited 0: '$r'"
+[ "$($O rev-parse dev)" = "$($O rev-parse main)" ] && ok "base missing: nothing lands into another branch" || ko "base missing: a branch moved: '$r'"
 # A branch whose issue is closed is old work (merged under a pull request, or dropped): it never lands again (#367).
 reset; r=$(OPEN=8 CHECKS="$GREEN" bl)
 [ "$($O rev-parse dev)" = "$($O rev-parse main)" ] && ok "a branch whose issue is closed does not land" || ko "a closed issue's branch landed: '$r'"

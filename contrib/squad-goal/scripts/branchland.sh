@@ -2,7 +2,8 @@
 # usage: branchland.sh      one pass over the pushed work branches: land the ones whose check is green in `dev` by a fast-forward push.
 #
 # A work branch is `fix/<n>-…` or `gui/<n>-…` on the remote: it names its issue. The pass reads the check-run of the branch tip by
-# commit sha, and lands the branch in $SG_LAND_BRANCH (default dev) through ffland.sh, which rebases first when that branch moved.
+# commit sha, and lands the branch in $SG_LAND_BRANCH, else the profile's $SG_BASE (dev when neither is set), through ffland.sh,
+# which rebases first when that branch moved. A landing branch the remote does not hold fails the pass, naming it (#3128).
 # Then the issue is closed through the API, the one delivery comment is queued (cqflush.sh posts it), and the card moves to Done.
 #
 # A branch is landed when, and only when, it names an open issue, the review of its tip approved (#357),
@@ -21,8 +22,17 @@
 here="$(cd "$(dirname "$0")" && pwd)"
 export SG_GH_PASS=branchland
 SG_GHREAD="python3 $here/ghthrottle.py"; . "$here/ghcall.sh"; . "$here/address.sh"; . "$here/workbranches.sh"; . "$here/basecheck.sh"
-A="$SG_STATE/auto"; mkdir -p "$A"; land=${SG_LAND_BRANCH:-dev}; remote=${SG_LAND_REMOTE:-https://github.com/$SG_REPO.git}
+A="$SG_STATE/auto"; mkdir -p "$A"; land=${SG_LAND_BRANCH:-${SG_BASE:-dev}}; remote=${SG_LAND_REMOTE:-https://github.com/$SG_REPO.git}
 export GIT_TERMINAL_PROMPT=0
+# (#3128) The landing branch is the profile's base when nothing names another one, so a repository whose base is main never
+# lands in a dev it does not hold. A base the remote does not hold fails the whole pass here, naming the branch: the pass never
+# lands into another branch in its place. A read that fails without `git ls-remote --exit-code`'s no-match answer (2) proves
+# nothing, so a remote that is unreachable leaves the pass as it was.
+base_missing() { /usr/bin/git ls-remote --exit-code --heads "$remote" "refs/heads/$land" >/dev/null 2>&1; [ "$?" = 2 ]; }
+if base_missing; then
+  echo "BRANCHLAND REFUSE: the landing branch $land does not exist in $remote; set SG_LAND_BRANCH or SG_BASE to a branch it holds, and the pass lands into that one" >&2
+  exit 2
+fi
 cd "$SG_STATE" || exit 0
 # say <wait|refuse|conflict> <branch> <head> <kind> <reason>: one line per head and kind, kept as a marker so it is never repeated.
 say() { local m="$A/branchland-$1-$(printf '%s' "$2" | tr '/' '_')-${3:0:9}-$4"; [ -e "$m" ] && return; touch "$m"

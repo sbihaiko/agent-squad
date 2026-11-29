@@ -5,6 +5,7 @@
 # 2) the branch tip moving during the review kills the reviewer and ends BLOCKED (superseded), not a hang.
 # 7) #1501: the aging leash must not kill the only reachable model; 8) with several reachable models it still clamps.
 suite_t0=$(date +%s)   # #1413: the acceptance command of a run is capped (SG_AC_TIMEOUT, 300 s), so the suite times itself
+unset SG_REVIEW_BASE SG_LAND_BRANCH SG_BASE   # the base a case reads is the fixture's, never an ambient one from a live loop (#3128)
 src=${1:-$(dirname "$0")/review.sh}; T=$(mktemp -d); fail=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fail=1; }
 export SG_SHARED="$T/st"   # the shared marks (quota-guard, *-limited) are the suite's own, never the machine's under ~/.cache
 mkdir -p "$T/bin" "$T/st/cq" "$T/s"; cp "$src" "$T/s/review.sh"; cp "$(dirname "$src")/loopbug.sh" "$T/s/"; cp "$(dirname "$src")/revformat.py" "$(dirname "$src")/ghcall.sh" "$(dirname "$src")/drainpolicy.py" "$(dirname "$src")/ghread.py" "$(dirname "$src")/modelreg.py" "$(dirname "$src")/review-timeouts.py" "$(dirname "$src")/grokmark.py" "$(dirname "$src")/review-shadow.py" "$(dirname "$src")/review_stream.py" "$T/s/"; : > "$T/s/codex-reset.py"
@@ -28,6 +29,8 @@ case "$*" in
   *commits/*) if [ -n "$GH_MOVE" ] && [ -e "$GH_MOVE" ]; then echo '{"sha":"bbb222"}'; else echo "{\"sha\":\"${GH_SHA:-aaa111}\"}"; fi;;
   *issues/*) if [ -n "${GH_ISSUE_REFUSE:-}" ]; then printf '%s\n' '{"message":"API rate limit exceeded for 203.0.113.7.","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api","status":"403"}'; exit 1; fi
     echo '{"number":8,"title":"the issue","body":"the acceptance criteria"}';;
+  *branches/sg-missing*) printf '%s\n' '{"message":"Branch not found","status":"404"}'; exit 1;;
+  *branches/*) echo '{"name":"br"}';;
   *) echo "stub";;
 esac
 J
@@ -1191,6 +1194,17 @@ out=$(GH_FILES="UI/x.cs" bash "$T/s/review.sh" --branch fix/1-x 8 2>/dev/null); 
   && ok "1373 a grok CLI envelope that reports an error is a MODEL_FAIL naming its subtype, never a verdict" \
   || ko "1373 an errored grok CLI envelope became a verdict: rc=$rc cli=$(cat "$GROK_ARGS") cq=$(cat "$T/st/cq/"* 2>/dev/null | head -3) line1=$(head -1 "$T/st/review-fix_1-x.md" 2>/dev/null)"
 rm -f "$T/bin/curl" "$T/bin/grok"; unset CURL_BODY CURL_REPLY GROK_ARGS
+# 51) #3128: with no SG_REVIEW_BASE and no SG_LAND_BRANCH the review base follows the profile's SG_BASE, and a base the
+#     repository does not hold fails naming it -- the review never reads a diff against another branch.
+printf '{"review_models":["claude:claude-opus-5-5"],"model_retry_budget":1,"review_timeout_seconds":60,"review_delta_max_lines":3000,"anthropic_models":[]}\n' > "$T/s/models.json"
+: > "$GHLOG"; rm -f "$T/st/review-fix_1-x".* "$T/st/cq/"* "$CLAUDE_PROMPT"
+out=$(bash "$T/s/review.sh" --branch fix/1-x 8 2>&1); rc=$?
+[ $rc = 0 ] && ok "base default: a review with no SG_LAND_BRANCH and no SG_REVIEW_BASE runs" || ko "base default: exit $rc: '$out'"
+/usr/bin/grep -q 'compare/main\.\.\.fix/1-x' "$GHLOG" && ok "base default: the diff is read against SG_BASE (main)" || ko "base default: no main compare: $(/usr/bin/grep compare "$GHLOG")"
+: > "$GHLOG"; rm -f "$T/st/review-fix_1-x".* "$T/st/cq/"* "$CLAUDE_PROMPT"
+out=$(SG_REVIEW_BASE=sg-missing bash "$T/s/review.sh" --branch fix/1-x 8 2>&1); rc=$?
+[ $rc != 0 ] && case "$out" in *sg-missing*) ok "base missing: the review fails and names the branch";; *) ko "base missing: names no branch: '$out'";; esac || ko "base missing: the review exited 0: '$out'"
+! /usr/bin/grep -q 'compare/' "$GHLOG" && ok "base missing: no diff is read against another base" || ko "base missing: $(/usr/bin/grep compare "$GHLOG")"
 suite_s=$(( $(date +%s) - suite_t0 ))
 # #1413, #1488: the suite's own wall time is an info line, never a verdict. Wall time on a shared machine measures load, not
 # the code, so a green suite must not turn red for it. The runtime guards are the suite's own `# seconds:` header,
