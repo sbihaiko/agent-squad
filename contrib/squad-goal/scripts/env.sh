@@ -83,6 +83,10 @@ eval "$(printf '%s\n' "$_sg_ctx" | /usr/bin/grep -E '^(SG_STATE|SG_SHARED|SG_BOA
 # names another): both scripts read these, never a literal (#1646). `SG_PROMOTE=off` turns the promotion pass off for a
 # profile that delivers by another path: the pass exits 0 before any fetch, so no log line grows on every cycle.
 : "${SG_BASE:=dev}" "${SG_STG_BRANCH:=stg}" "${SG_MAIN_BRANCH:=main}" "${SG_PROMOTE:=on}"
+# (#3128) The landing branch, and so the review base, follows the profile's SG_BASE when the profile names no SG_LAND_BRANCH: a
+# profile whose repository has no `dev` reviews and lands on its own base, never on a branch the repository does not hold. A
+# profile that names SG_LAND_BRANCH keeps it.
+: "${SG_LAND_BRANCH:=$SG_BASE}"; export SG_LAND_BRANCH
 # The worker count the base battery's pytest runs with (base-battery.sh): six fits a 16 GB machine, where `auto` takes every
 # core and a gate beside a second one saturates it. Read here, after the profile, so a profile that sets it wins.
 : "${SG_GATE_WORKERS:=6}"

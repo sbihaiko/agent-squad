@@ -2,7 +2,8 @@
 # usage: branchland.sh      one pass over the pushed work branches: land the ones whose check is green in `dev` by a fast-forward push.
 #
 # A work branch is `fix/<n>-…` or `gui/<n>-…` on the remote: it names its issue. The pass reads the check-run of the branch tip by
-# commit sha, and lands the branch in $SG_LAND_BRANCH (default dev) through ffland.sh, which rebases first when that branch moved.
+# commit sha, and lands the branch in $SG_LAND_BRANCH (default $SG_BASE, then dev) through ffland.sh, which rebases first when
+# that branch moved.
 # Then the issue is closed through the API, the one delivery comment is queued (cqflush.sh posts it), and the card moves to Done.
 #
 # A branch is landed when, and only when, it names an open issue, the review of its tip approved (#357),
@@ -21,8 +22,15 @@
 here="$(cd "$(dirname "$0")" && pwd)"
 export SG_GH_PASS=branchland
 SG_GHREAD="python3 $here/ghthrottle.py"; . "$here/ghcall.sh"; . "$here/address.sh"; . "$here/workbranches.sh"; . "$here/basecheck.sh"
-A="$SG_STATE/auto"; mkdir -p "$A"; land=${SG_LAND_BRANCH:-dev}; remote=${SG_LAND_REMOTE:-https://github.com/$SG_REPO.git}
+A="$SG_STATE/auto"; mkdir -p "$A"; land=${SG_LAND_BRANCH:-${SG_BASE:-dev}}; remote=${SG_LAND_REMOTE:-https://github.com/$SG_REPO.git}
 export GIT_TERMINAL_PROMPT=0
+# (#3128) The landing base is the profile's SG_BASE when the profile names no SG_LAND_BRANCH. A base the remote answered it does
+# not hold is refused by its name, once, and nothing lands: the landing push would otherwise create that branch. A read that
+# failed proves nothing, so that case keeps today's path.
+sg_branch_on_remote "$remote" "$land"; rcb=$?
+if [ "$rcb" = 1 ]; then m="$A/branchland-nobase-$(printf '%s' "$land" | tr '/' '_')"
+  [ -e "$m" ] || { touch "$m"; echo "BRANCHLAND REFUSE: the base branch $land is not on $remote; SG_BASE or SG_LAND_BRANCH must name a branch the remote holds"; }
+  exit 0; fi
 cd "$SG_STATE" || exit 0
 # say <wait|refuse|conflict> <branch> <head> <kind> <reason>: one line per head and kind, kept as a marker so it is never repeated.
 say() { local m="$A/branchland-$1-$(printf '%s' "$2" | tr '/' '_')-${3:0:9}-$4"; [ -e "$m" ] && return; touch "$m"
