@@ -201,10 +201,20 @@ def _block_text(response):
     return None
 
 
+def _unescape_text(text):
+    """The page text a model copies from the connector's JSON answer, whose newlines arrive escaped as `\\n`, so the
+    whole page is one line: the page as the connector sent it, one line per header and per body line (#3133). None for
+    a text that holds a real newline, because that text already reached the reader as it is."""
+    if "\n" in text:
+        return None
+    decoded = text.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", "\t")
+    return decoded if decoded != text else None
+
+
 def _page_text(text, depth=0):
-    """The page a connector text carries, or None when the text holds no page: the text page itself, or the JSON
-    envelope the connector wraps it in, whose `messages` is the page text or a page list (#2859). A blank text is an
-    empty page."""
+    """The page a connector text carries, or None when the text holds no page: the text page itself, the same text with
+    its escaped newlines decoded (#3133), or the JSON envelope the connector wraps it in, whose `messages` is the page
+    text or a page list (#2859). A blank text is an empty page."""
     raw = str(text or "")
     if not raw.strip():
         return []
@@ -216,7 +226,8 @@ def _page_text(text, depth=0):
     try:
         doc = json.loads(raw)
     except ValueError:
-        return None
+        escaped = _unescape_text(raw)
+        return text_messages(escaped) if escaped is not None else None
     if isinstance(doc, list):
         return messages_of(doc)
     if isinstance(doc, dict) and isinstance(doc.get("messages"), (str, list)):
@@ -243,12 +254,19 @@ def messages_of(response):
     if isinstance(response, str):
         return _page_text(response) or []
     if isinstance(response, list):
+        block = _block_text(response)
+        if block is not None:
+            return _page_text(block) or []
         out = []
         for item in response:
             if isinstance(item, dict) and item.get("ts") is not None:
                 out.append(item)
             elif isinstance(item, str):
                 out.extend(_page_text(item) or [])
+            elif isinstance(item, dict):
+                inner = _block_text([item])
+                if inner is not None:
+                    out.extend(_page_text(inner) or [])
         return out
     return []
 
@@ -276,6 +294,14 @@ def read_failed(response):
         return _page_text(page) is None
     if not isinstance(page, list):
         return True
+    block = _block_text(page)
+    if block is not None:
+        return _page_text(block) is None
+    for item in page:
+        if isinstance(item, dict) and item.get("ts") is None:
+            inner = _block_text([item])
+            if inner is not None and _page_text(inner) is None:
+                return True
     texts = [item for item in page if isinstance(item, str)]
     return bool(texts) and all(_page_text(text) is None for text in texts)
 

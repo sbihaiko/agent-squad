@@ -54,9 +54,30 @@ class SessionFailed(Exception):
     a failed poll names its cause, and it holds no message text and no result text (#2867)."""
 
 
+def text_shape(text):
+    """The shape of a text answer the runner could not read as a page: its line count, whether its newlines arrived
+    escaped, and, for a text that is JSON, its top-level keys and a boolean `ok` (#3133). It names the connector answer
+    that stopped the poll, and it holds no message text."""
+    lines = str(text).splitlines()
+    head = f"text of {len(lines)} " + ("line" if len(lines) == 1 else "lines")
+    try:
+        doc = json.loads(text)
+    except (ValueError, TypeError):
+        hint = ", newlines escaped" if len(lines) == 1 and "\\n" in str(text) else ""
+        return head + hint + ", no message header"
+    if isinstance(doc, dict):
+        keys = ",".join(sorted(str(key) for key in doc)) or "none"
+        flag = f", ok={doc['ok']}" if isinstance(doc.get("ok"), bool) else ""
+        return f"{head}, JSON mapping with keys {keys}{flag}"
+    if isinstance(doc, list):
+        return f"{head}, JSON list of {len(doc)}"
+    return f"{head}, JSON {type(doc).__name__}"
+
+
 def shape_of(value):
     """The shape of a page the runner could not read: keys, types and counts only, never a value (#2859). The runner
-    log names why a page was not read, so the shape reaches the log and no message text ever does."""
+    log names why a page was not read, so the shape reaches the log and no message text ever does. A text answer names
+    its own structure, so a poll that can produce only text names the connector answer that stopped it (#3133)."""
     if isinstance(value, dict):
         for key in ("messages", "content"):
             if key in value:
@@ -66,7 +87,7 @@ def shape_of(value):
         kinds = sorted({type(item).__name__ for item in value})
         return f"list of {len(value)} of " + (",".join(kinds) or "nothing")
     if isinstance(value, str):
-        return "text"
+        return text_shape(value)
     return type(value).__name__
 
 

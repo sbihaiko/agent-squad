@@ -541,6 +541,48 @@ def test_a_session_answer_that_holds_the_connector_page_text_reads_as_the_page(t
         assert [m["ts"] for m in page] == REAL_TS
 
 
+ESCAPED_PAGE = REAL_PAGE.replace("\n", "\\n")
+
+
+def test_a_connector_text_page_whose_newlines_arrive_escaped_reads_as_the_page(tmp_path):
+    """#3133: the model copies the connector's JSON text, so the page's newlines arrive escaped and the whole page is
+    one line of literal `\\n`. The reader decodes it and returns one message object for each message."""
+    page = G.run_session(["claude"], tmp_path, session_of(json.dumps({"messages": ESCAPED_PAGE})))
+    assert [m["ts"] for m in page] == REAL_TS
+    assert [m["user"] for m in page] == ["Avery Example", "Blair Example"]
+
+
+def test_a_connector_text_page_held_as_content_blocks_inside_messages_reads_as_the_page(tmp_path):
+    """#3133: the CLI hands the connector page as MCP content blocks, and a session may answer with them inside
+    `messages`. The reader reads that page, never an empty page that hides a channel's new messages."""
+    result = json.dumps({"messages": [{"type": "text", "text": REAL_ENVELOPE}]})
+    page = G.run_session(["claude"], tmp_path, session_of(result))
+    assert [m["ts"] for m in page] == REAL_TS
+
+
+def test_a_channel_with_new_messages_in_content_blocks_logs_one_decision_per_message(tmp_path):
+    """#3133: a channel with two new messages records two decisions, so a page in content blocks never reads as
+    `decisions=0`."""
+    log = io.StringIO()
+    result = json.dumps({"messages": [{"type": "text", "text": REAL_ENVELOPE}]})
+    runner = make_runner(tmp_path, session_of(result), log=log)
+    prime(runner.state_root, OTHER, NOW - timedelta(seconds=30))
+    runner.tick(NOW)
+    assert "poll " + CH + " decisions=2" in log.getvalue()
+
+
+def test_a_session_that_can_only_produce_text_names_the_connector_answer_that_stopped_it(tmp_path):
+    """#3133: when the answer holds only text of no page, the failure names the connector answer's structure: its JSON
+    keys and its false `ok`. It never holds the answer's text."""
+    answer = json.dumps({"ok": False, "error": SECRET})
+    with pytest.raises(G.SessionFailed) as caught:
+        G.run_session(["claude"], tmp_path, session_of(json.dumps({"messages": answer})))
+    reason = str(caught.value)
+    assert "no page in the result" in reason
+    assert "ok=False" in reason and "error" in reason and "keys error,ok" in reason, reason
+    assert SECRET not in reason
+
+
 CAUSE_FIELDS = ("subtype=error_during_execution", "api_error_status=529", "terminal_reason=max_turns",
                 "stop_reason=tool_use", "num_turns=3")
 
