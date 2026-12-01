@@ -29,10 +29,13 @@ chmod +x "$B/gh" "$B/sleep"; export PATH="$B:$PATH"
 for s in basecheckpass.sh branchland.sh branchreviewpass.sh branchfixpass.sh autohunt.sh heartbeat.sh wtclean.sh janitor.sh startability.sh live-guard.sh; do
   printf '#!/bin/bash\necho %s >> "%s"\n' "${s%.sh}" "$STEPS" > "$S/$s"; chmod +x "$S/$s"; done
 # the nightly full suite (#704) blocks for NIGHT_HOLD s on the REAL sleep, never the stubbed one: the case times the cycle
-# around it, and a cycle that waited for the suite would be as long as the suite
+# around it, and a cycle that waited for the suite would be as long as the suite. NIGHT_GATE holds the pass until the file it
+# names exists: a case that asks whether a pass in flight is started again holds it that way, so the claim is the lock and
+# never the clock -- a loaded box can make a cycle outlast any fixed hold (#3136).
 cat > "$S/nightly.sh" <<EOF
 #!/bin/bash
 echo nightly >> "$STEPS"
+[ -n "\${NIGHT_GATE:-}" ] && while [ ! -e "\$NIGHT_GATE" ]; do /bin/sleep 0.1; done
 /bin/sleep "\${NIGHT_HOLD:-0}"
 exit 0
 EOF
@@ -209,8 +212,16 @@ lane_down; t0=$(date +%s); run_cycles 1 NIGHT_HOLD=3; el=$(( $(date +%s) - t0 ))
 [ "$(count nightly)" = 1 ] && ok "12 the cycle starts the nightly full suite" || ko "12 the cycle started $(count nightly) nightly pass(es)"
 [ "$el" -lt 3 ] && ok "12 the cycle does not wait for the nightly suite (${el}s with a 3 s suite)" || ko "12 the cycle waited for the nightly (${el}s)"
 for _ in $(seq 1 100); do [ -d "$ST/locks/single-nightly" ] || break; /bin/sleep 0.1; done   # the previous case's suite drains
-: > "$STEPS"; run_cycles 2 NIGHT_HOLD=15   # the hold outlasts both cycles on a loaded box: the claim is the lock, not the clock
+# The pass holds on its gate until this case releases it, so it is still in flight when the second cycle reaches the step,
+# whatever the load does to the cycle's length. The two cycles of one supervisor both reach the step before vendor-guard ends
+# it, so each has asked single.sh once; only the holder of the lock may run the suite.
+: > "$STEPS"; rm -f "$T/nightly-go"
+run_cycles 2 NIGHT_GATE=$T/nightly-go
+for _ in $(seq 1 100); do [ -d "$ST/locks/single-nightly" ] && break; /bin/sleep 0.1; done   # the first pass took its lock
+waitfor nightly 100
 [ "$(count nightly)" = 1 ] && ok "12 a suite still running is not started again (single.sh lock)" || ko "12 the nightly overlapped itself ($(count nightly) passes)"
+: > "$T/nightly-go"   # release the held pass, then drain it before the next case reads the step
+for _ in $(seq 1 100); do [ -d "$ST/locks/single-nightly" ] || break; /bin/sleep 0.1; done
 # 13) the stall bound is an integer find can read. A models.json that leaves stall_timeout_minutes out, or sets it null, used to
 # reach the watchdog as the literal string "null": find rejected `-mmin +null` as an illegal value with its stderr dropped, so no
 # run was ever named stalled. In production every review ended BLOCKED while the run retried once a minute. The fallback is the
