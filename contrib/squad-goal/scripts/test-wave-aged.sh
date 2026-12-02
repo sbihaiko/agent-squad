@@ -184,6 +184,43 @@ case "$r" in *"WAVE REQUEUE #231"*"not on dev by patch"*) ok "V: the requeue nam
 so=$(cd "$T/co" && bash "$T/s/wave.sh" salvage run-16 231 2>"$T/v.err"); [ -z "$so" ] && /usr/bin/grep -q 'not on dev by patch' "$T/v.err" \
   && ok "V: a refused salvage prints no branch on stdout and the reason on stderr" || ko "V: salvage stdout '$so', stderr '$(cat "$T/v.err" 2>/dev/null)'"
 
+# X (#3137): wtclean.sh removed an approved child's worktree, kept its work at refs/salvage/wt/<rel> in the checkout and
+# deleted the child branch. The capped wave then landed empty and the salvage read only the worktree, so nothing was pushed
+# and the approved commit survived on no remote branch. The salvage now reads that ref when the tree is gone: it pushes the
+# work to fix/<n>-salvage-<run> and files one alert naming the sha and the branch. The run's record is never rewritten (ADR-0105).
+# xref <run> <issue> <file>: an approved child commit of <issue> held only by the checkout's salvage ref of <run>'s worktree.
+$G -C "$T/co" fetch -q "$T/origin.git" '+dev:refs/remotes/origin/dev' 2>/dev/null
+xref() { rm -rf "$T/x$2"; $G clone -q "$T/origin.git" "$T/x$2" 2>/dev/null
+  (cd "$T/x$2" && $G checkout -q -b "gui/$2" origin/dev && echo "$2" > "$3" && $G add "$3" && $G -c user.email=a@b -c user.name=t commit -q -m "work $2 (Refs #$2)")
+  $G -C "$T/co" fetch -q "$T/x$2" "gui/$2" 2>/dev/null; xsha=$($G -C "$T/co" rev-parse FETCH_HEAD)
+  $G -C "$T/co" update-ref "refs/salvage/wt/runs_$1_ws_target-b" "$xsha"; rm -rf "$T/x$2"
+  printf 'VERDICT: APPROVE\n' > "$T/st/review-gui_$2.md"; printf '%s\n' "$xsha" > "$T/st/review-gui_$2.sha"; printf 'wave/%s\n' "$1" > "$T/st/review-gui_$2.base"
+  mkdir -p "$T/co/runs/$1"; printf 'run-x\n' > "$T/st/auto/disp-$2"
+  printf '%s\n%s\n' '{"event": "spawn_accepted", "child": "b", "definition": {"prompt": "GitHub issue #'"$2"' work"}}' \
+    '{"event": "run_end", "verdict": "completed"}' > "$T/co/runs/$1/record.jsonl"
+  printf '%s\n' "$(( $(date +%s) - 7201 ))" > "$T/st/auto/wave-start-$1"; }
+start2 run-17 >/dev/null; xref run-17 241 g241
+[ ! -d "$T/co/runs/run-17/ws/target-b" ] && [ -n "$xsha" ] && [ "$($G -C "$T/co" rev-parse -q --verify refs/salvage/wt/runs_run-17_ws_target-b)" = "$xsha" ] \
+  && ok "X: the premise holds: the child's tree is gone and only the salvage ref holds its approved commit" || ko "X: the premise does not hold: sha '$xsha'"
+rec0=$(cksum < "$T/co/runs/run-17/record.jsonl"); : > "$T/gh.log"; : > "$T/board.log"; : > "$T/st/alerts.log"
+r=$(land2 run-17 2>&1); rc=$?
+[ $rc = 0 ] && case "$r" in *"landed empty"*) ok "X: the capped wave lands empty (exit 0)";; *) ko "X: not an empty landing: '$r'";; esac || ko "X: exit $rc: '$r'"
+[ "$($O rev-parse -q --verify refs/heads/fix/241-salvage-run-17 2>/dev/null)" = "$xsha" ] \
+  && ok "X: the salvage ref of a gone tree is pushed to fix/241-salvage-run-17" || ko "X: the approved commit reached no remote branch: '$r'"
+case "$r" in *"WAVE REQUEUE #241"*"fix/241-salvage-run-17"*) ok "X: the requeue names the salvage branch";; *) ko "X: the requeue names no branch: '$r'";; esac
+[ "$(/usr/bin/grep -c "${xsha:0:9}.*fix/241-salvage-run-17" "$T/st/alerts.log" 2>/dev/null)" = 1 ] \
+  && ok "X: one alert names the approved sha and the salvage branch" || ko "X: alerts.log: '$(cat "$T/st/alerts.log" 2>&1)'"
+[ "$(cksum < "$T/co/runs/run-17/record.jsonl")" = "$rec0" ] && ok "X: the run's record is untouched (ADR-0105)" || ko "X: the run's record changed"
+# X2: a remote branch of that name already exists (a hand rescue): nothing is forced over it, and the alert names both.
+start2 run-18 >/dev/null; xref run-18 242 g242
+$O update-ref refs/heads/fix/242-salvage-run-18 "$($O rev-parse dev)"; hand=$($O rev-parse refs/heads/fix/242-salvage-run-18)
+: > "$T/st/alerts.log"
+r=$(land2 run-18 2>&1); rc=$?
+[ $rc = 0 ] || ko "X2: exit $rc: '$r'"
+[ "$($O rev-parse refs/heads/fix/242-salvage-run-18)" = "$hand" ] && ok "X2: an existing salvage branch is never overwritten" || ko "X2: the hand rescue branch moved"
+[ "$(/usr/bin/grep -c "${xsha:0:9}.*fix/242-salvage-run-18.*already" "$T/st/alerts.log" 2>/dev/null)" = 1 ] \
+  && ok "X2: one alert names the sha and the branch that already exists" || ko "X2: alerts.log: '$(cat "$T/st/alerts.log" 2>&1)'"
+
 # T (#593): a refused Code Complete board write on entry is named, in the shape the landing names its refused write.
 # Before, the entry discarded the write's output, so a refused card move was never named and the card looked moved.
 W14=wave/run-14; start2 run-14 >/dev/null; child 310 g310 "origin/$W14"

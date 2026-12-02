@@ -6,7 +6,7 @@
 # Offline: a temp state dir, a stub issue list and stub lanes that stay up until the loop stops. No network.
 # usage: bash test-watchd-start.sh
 d=$(cd "$(dirname "$0")" && pwd); T=$(mktemp -d); fail=0; gp=; sup=
-trap 'bash "$T/watchd.sh" stop >/dev/null 2>&1; kill -9 "$sup" "$gp" 2>/dev/null; rm -rf "$T"' EXIT
+trap 'bash "$T/watchd.sh" stop >/dev/null 2>&1; SG_STATE="$T/st2" bash "$T/watchd.sh" stop >/dev/null 2>&1; kill -9 "$sup" "$gp" 2>/dev/null; rm -rf "$T"' EXIT
 ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fail=1; }
 unset "${!SG_@}"; export SG_STATE="$T/st" SG_PROFILE= HOME="$T/home"; mkdir -p "$SG_STATE" "$HOME"
 . "$d/watchd-fixture.sh"   # the process reader a fake env.sh needs (#1514)
@@ -16,7 +16,7 @@ python3 - "$T/watchd.sh" "$SG_STATE" "$d" "$reader" <<'PY'
 import pathlib,sys
 f,st,d,reader=sys.argv[1],sys.argv[2],sys.argv[3],sys.argv[4]
 p=pathlib.Path(f); t=p.read_text()
-t=t.replace('. "$(dirname "$0")/env.sh"','SG_STATE="%s"; SG_PROFILE=; export SG_STATE SG_PROFILE; %s'%(st,reader),1)
+t=t.replace('. "$(dirname "$0")/env.sh"',': "${SG_STATE:=%s}"; SG_PROFILE=; export SG_STATE SG_PROFILE; %s'%(st,reader),1)
 t=t.replace('. "$(dirname "$0")/ghcall.sh"   # the one seam the start\'s loop-bug read goes through (ADR-0146)',
             'gh_aggregate() { [ -e "$SG_STATE/gh-fail" ] && return 1; cat "$SG_STATE/issues.json"; }')
 t=t.replace('"$(dirname "$me")/watch.sh"','"%s/watch.sh"'%d)
@@ -113,6 +113,22 @@ case "$(cat "$T/run-stderr" 2>/dev/null)" in *"triage labels were not refreshed"
 /usr/bin/grep -q "triage labels were not refreshed" "$SG_STATE/watch.log" 2>/dev/null && ok "the failed refresh is a warning in watch.log" || ko "the failed refresh wrote no watch.log line"
 [ -n "$(ls "$SG_STATE/watchd.runs" 2>/dev/null)" ] && ok "a failed refresh never refuses the run" || ko "a failed refresh stopped the run: no run record"
 bash "$T/watchd.sh" stop >/dev/null 2>&1; kill -9 "$sv" 2>/dev/null; sv=; rm -f "$T/triage-labels.sh"
+
+# 10. #3137: one checkout holds one loop, whatever state directory a start names. A start under a second SG_STATE, while a
+#     supervisor of the first holds the checkout, is refused and names the state directory that holds it; once that loop
+#     stops, the same start succeeds.
+issues '[]'; mkdir -p "$T/st2"; printf '[]\n' > "$T/st2/issues.json"
+bash "$T/watchd.sh" start >/dev/null 2>&1; sup=$(cat "$SG_STATE/watchd.pid" 2>/dev/null)
+alive_sup && ok "the first loop holds the checkout" || ko "the first loop did not start"
+out=$(SG_STATE="$T/st2" bash "$T/watchd.sh" start 2>&1); rc=$?
+[ "$rc" -ne 0 ] && ok "a start under a second state directory is refused" || ko "a start under a second state directory was not refused (rc=$rc): $out"
+case "$out" in *"watchd start refused"*"$SG_STATE"*) ok "the refusal names the state directory that holds the checkout";; *) ko "the refusal does not name $SG_STATE: $out";; esac
+[ -e "$T/st2/watchd.pid" ] && ko "the refused start left a second supervisor" || ok "the refused start starts no second supervisor"
+SG_STATE="$T/st2" bash "$T/watchd.sh" stop >/dev/null 2>&1
+bash "$T/watchd.sh" stop >/dev/null 2>&1; sup=
+out=$(SG_STATE="$T/st2" bash "$T/watchd.sh" start 2>&1); s2=$(cat "$T/st2/watchd.pid" 2>/dev/null)
+[ -n "$s2" ] && kill -0 "$s2" 2>/dev/null && ok "a start under the second state directory succeeds once the first loop stopped" || ko "the second state directory could not start after the first stopped: $out"
+SG_STATE="$T/st2" bash "$T/watchd.sh" stop >/dev/null 2>&1
 
 [ "$fail" = 0 ] && echo "all cases passed" || echo "FAILURES"
 exit "$fail"

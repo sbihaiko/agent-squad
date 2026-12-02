@@ -588,6 +588,32 @@ out=$(lpass appl); rc=$?
 [ "$(/usr/bin/grep -c '^enter appl 6320' "$WAVE_CALLS")" = 1 ] && ok "a child its run approved and never landed enters on that approval (#2089)" || ko "approved head not entered: $(cat "$WAVE_CALLS") $out"
 ! /usr/bin/grep -q 'approved no head for it' <<<"$out" && ok "an approved head is never deferred as one the run approved no head for (#2089)" || ko "deferred as unapproved: $out"
 [ ! -s "$T/cr.calls" ] && [ ! -s "$T/fix.calls" ] && ok "the approved child is still never reviewed or fixed here" || ko "reviews '$(cat "$T/cr.calls")', fix '$(cat "$T/fix.calls")'"
+# #3137: wtclean.sh salvaged the approved child's clean tree: the tree and its branch are gone, and its HEAD stands at
+# refs/salvage/wt/<rel> in the run's repository. A ref at exactly the approved sha brings the tree back on the branch the
+# engine cut it on (squad/<run>/<tree>), the name wave.sh enter reads and keys the approval by, and the child enters on its
+# run's approval; a ref at another sha is no approval, and the child stays deferred.
+srun() { # run issue salvaged(same|other): a finished run whose review approved child c, whose tree wtclean salvaged; prints the approved head
+  local n=$1 i=$2 rd="$T/co/runs/$1" h b; mkdir -p "$rd"; /usr/bin/git -C "$rd" init -q . && /usr/bin/git -C "$rd" -c user.email=a@b -c user.name=t commit -q --allow-empty -m base
+  b=$(/usr/bin/git -C "$rd" rev-parse HEAD); /usr/bin/git -C "$rd" worktree add -q -b "squad/$1/target-c" ws/target-c
+  /usr/bin/git -C "$rd/ws/target-c" -c user.email=a@b -c user.name=t commit -q --allow-empty -m child; h=$(/usr/bin/git -C "$rd/ws/target-c" rev-parse HEAD)
+  /usr/bin/git -C "$rd" update-ref "refs/salvage/wt/runs_$1_ws_target-c" "$([ "$3" = same ] && echo "$h" || echo "$b")"
+  /usr/bin/git -C "$rd" worktree remove --force ws/target-c; /usr/bin/git -C "$rd" branch -q -D "squad/$1/target-c"
+  { echo '{"event": "spawn_accepted", "child": "c", "envelope": "route", "definition": "GitHub issue #'$i'"}'
+    echo '{"event": "outcome", "node": "c", "outcome": "pass", "reasons": ["ok"]}'
+    echo '{"event": "review_round", "node": "c", "round": 1, "head": "'$h'", "verdict": "approve", "offered": false, "review": {"verdict": "approve", "findings": "x"}}'
+    echo '{"event": "verdict"}'; } > "$rd/record.jsonl"
+  echo "wave/$n" > "$T/st/auto/wave-$n"; echo "wave/$n" > "$T/st/auto/waved-$n"; printf '%s\n' "$h"; }
+export GH_NUMS="6330:Doing 6331:Doing"
+hs=$(srun slv 6330 same); : > "$T/cr.calls"; : > "$T/fix.calls"; : > "$WAVE_CALLS"
+printf '**VERDICT: APPROVE**\n' > "$T/st/review-squad_slv_target-c.md"; echo "$hs" > "$T/st/review-squad_slv_target-c.sha"   # the run's gate keyed it by the child's branch
+out=$(lpass slv); rc=$?
+[ "$(/usr/bin/grep -c '^enter slv 6330' "$WAVE_CALLS")" = 1 ] && ! /usr/bin/grep -q 'stands at no head' <<<"$out" && ok "an approved child whose tree wtclean salvaged at the approved sha enters (#3137)" || ko "salvaged approved child not entered: $(cat "$WAVE_CALLS") $out"
+[ "$(/usr/bin/git -C "$T/co/runs/slv/ws/target-c" rev-parse HEAD 2>/dev/null)" = "$hs" ] && ok "the salvaged tree comes back at the approved sha (#3137)" || ko "no tree at $hs"
+sbr=$(/usr/bin/git -C "$T/co/runs/slv/ws/target-c" symbolic-ref --quiet --short HEAD 2>/dev/null)
+[ "$sbr" = squad/slv/target-c ] && [ -e "$T/st/review-$(printf '%s' "$sbr" | tr / _).sha" ] && ok "the salvaged tree comes back on the child's branch, so its approval's review key is found (#3137)" || ko "restored branch '$sbr'"
+srun slo 6331 other >/dev/null; : > "$WAVE_CALLS"
+out=$(lpass slo); rc=$?
+! /usr/bin/grep -q '^enter slo 6331' "$WAVE_CALLS" && /usr/bin/grep -q 'stands at no head' <<<"$out" && [ ! -d "$T/co/runs/slo/ws/target-c" ] && ok "a salvage ref at another sha brings no tree back, and the child stays deferred (#3137)" || ko "salvage at another sha: $(cat "$WAVE_CALLS") $out"
 
 # A deferral is diagnosable: every pass names each child it leaves and the cause, one line per child (#931). A child a
 # finished run never approved can never be approved: no actor reviews that head again, so the hold loses its path to one

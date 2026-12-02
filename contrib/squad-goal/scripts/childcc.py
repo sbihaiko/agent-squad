@@ -129,6 +129,32 @@ def child_worktree(rd, child, d):   # the tree a child worked in, by the engine'
     return rd / "ws" / f"{logical}-{child}"
 def head_of(wt):   # the sha the child's worktree stands on, "" when it has none
     return subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+def salvaged_tree(rd, child, d, head):   # #3137: the child's tree, re-added on its own branch at `head` when wtclean salvaged it to a ref at exactly that sha
+    """wtclean.sh removes a clean tree whose commits reach no remote branch, keeps its HEAD at refs/salvage/wt/<rel> (<rel>
+    the tree's path under the checkout, "/" read as "_") and deletes its branch, so an approval whose tree is gone would
+    match no head for good. The ref is read from the run folder's repository (refs are shared by its worktrees), named by
+    any path suffix of the tree, and only a ref at exactly the approved sha brings the tree back; else the tree stays gone."""
+    wt = child_worktree(rd, child, d)
+    if wt.is_dir() or not head or not rd.is_dir(): return wt
+    flat = str(rd.resolve() / wt.relative_to(rd)).lstrip("/").replace("/", "_")
+    r = subprocess.run(["git", "-C", str(rd), "for-each-ref", "--format=%(objectname) %(refname)", "refs/salvage/wt/"], capture_output=True, text=True)
+    for line in r.stdout.splitlines():
+        sha, _, ref = line.partition(" "); rel = ref[len("refs/salvage/wt/"):]
+        if sha == head and rel and (flat == rel or flat.endswith("_" + rel)):
+            subprocess.run(["git", "-C", str(rd), "worktree", "add", "-B", child_branch(rd, wt), str(wt), head], capture_output=True, text=True)
+            break
+    return wt
+def child_branch(rd, wt):
+    """The branch the engine cut the child's tree on (squad/actions.py branch_name: squad/<run_id>/<tree name>), so the
+    restored tree carries the name wave.sh enter reads and keys the run's approval by ($SG_STATE/review-<branch, / as _>).
+    The run id is the record's run_start, else the run folder's name, which launch.py makes the same."""
+    rid = rd.name
+    try:
+        with (rd / "record.jsonl").open() as f:
+            for line in f:
+                if '"run_start"' in line: rid = json.loads(line).get("run_id") or rid; break
+    except (OSError, ValueError): pass
+    return f"squad/{rid}/" + (re.sub(r"[^A-Za-z0-9_.-]+", "-", wt.name).strip("-"))
 def commits_ahead(wt):   # the commits the child's HEAD carries past origin/<base>; None when git cannot say (the push then decides)
     try: r = subprocess.run(["git", "-C", str(wt), "rev-list", "--count", f"origin/{os.environ.get('SG_BASE') or 'dev'}..HEAD"], capture_output=True, text=True, timeout=60)
     except subprocess.TimeoutExpired: return None
@@ -261,7 +287,7 @@ def run_hold(rd, child, n, d, ok, rnd):
     if not ok: return "its run approved no head for it"
     head = str((rnd or {}).get("head") or "")
     if not head: return "its run recorded no reviewed head, so its approval binds to nothing"
-    now = head_of(child_worktree(rd, child, d))
+    now = head_of(salvaged_tree(rd, child, d, head))
     if now != head: return f"its run approved {head[:9]}, and the child stands at {now[:9] or 'no head'}: a new commit needs a new review"
     return ""
 def machine_hold(cause):   # a machine-wide hold clears by itself, so it never counts toward a deferral deadline and never requeues (#931, #567)
