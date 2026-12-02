@@ -3,15 +3,19 @@
 
 _issue_cache = {}
 def gh_json(path, timeout=30):
-    """One `gh api` read as JSON, or None when it returned nothing (the one seam the issue panel reads through)."""
-    return json.loads(subprocess.run(["gh", "api", path], capture_output=True, text=True, timeout=timeout).stdout or "null")
+    """One read as JSON, or None when it returned nothing (the one seam the issue panel reads through).
+
+    It goes through the door (`ghread`), and it names the state of the hub's own profile: the hub runs outside the
+    loop's environment, and a call logged to the process default lands in no profile's log (#3145, ADR-0277)."""
+    out = ghread.read(path, transport=lambda route: ghread.gh_transport(route, timeout=timeout), state=STATE, pass_name="hub")
+    return out.answer if out.is_answer else None
 
 def gh_graphql(query, timeout=30, **vars):
     """One GraphQL read as JSON, or None when it answered nothing (`-F` carries the typed variables, so `number` is an
     Int): the one seam the rendered issue body reads through, and it goes through the door like every other read
     (ADR-0277), so a refusal is never read as an answer."""
     try:
-        r = ghread.graphql_read(query, vars, timeout=timeout, pass_name="hub")
+        r = ghread.graphql_read(query, vars, timeout=timeout, pass_name="hub", state=STATE)
         return r.answer if r.is_answer else None
     except (OSError, subprocess.TimeoutExpired, ValueError): return None
 

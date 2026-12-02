@@ -1,0 +1,7 @@
+#!/bin/bash
+# The `gh` a run session runs first on its PATH (#3145). Every call is measured and logged by ghmeter.py -- the caller
+# is the run id the session carries, and the points come from the GraphQL pool's own reading -- then the real `gh` runs
+# with the same argv and its output and exit code go back untouched. A session started outside the engine (no caller,
+# no log directory) still passes through: its lines land in the loop's default state directory, as `unattributed`.
+here="$(cd "$(dirname "$0")" && pwd)"
+exec python3 "$here/../ghmeter.py" run -- "$@"

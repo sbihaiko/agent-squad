@@ -38,8 +38,10 @@ import shlex
 import sys
 from pathlib import Path
 
-# The files allowed to call `gh`: the interface (the module and its shell door), and this check's own pair.
-INTERFACE = {"ghread.py", "ghcall.sh", "check-gh-interface.py", "check-gh-interface.sh"}
+# The files allowed to call `gh`: the interface (the module and its shell door), the metering shim a run session reaches
+# `gh` through (`ghmeter.py`, #3145: it measures the call it wraps and writes the line the door would), and this check's
+# own pair.
+INTERFACE = {"ghread.py", "ghcall.sh", "ghmeter.py", "check-gh-interface.py", "check-gh-interface.sh"}
 
 # A suite is a `gh` stub serving the argv `gh` gets: spelling a direct call there is how a refusal is proven.
 SUITE_PREFIX = "test-"

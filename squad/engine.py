@@ -9,6 +9,7 @@ the record into a verdict.
 """
 import functools
 import math
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -69,6 +70,8 @@ class Engine:
         self.target = Path(target or ".").resolve()
         self.scale, self.clock, self.wall, self.invoker = time_scale, clock, wall, invoker
         self.run_id = run_id or new_run_id()
+        if hasattr(self.adapter, "bind_caller"):    # #3145: every session's `gh` line names this run, in the profile's log
+            self.adapter.bind_caller(self.run_id, os.environ.get("SG_STATE"))
         self.run_cfg = run_cfg
         self.nodes = dict(graph.nodes)
         self.record = Record(self.run_dir / "record.jsonl")

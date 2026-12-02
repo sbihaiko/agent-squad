@@ -213,3 +213,19 @@ def test_a_childs_out_of_budget_sentence_is_a_claim_too():    # #960: the child 
     from squad import session
     res = type("R", (), {"output": {"status": "fail", "reasons": ["out_of_budget: scope is too large for one session"]}})()
     assert session.agent_outcome({}, res, None) == ("fail", ["child_said_out_of_budget: scope is too large for one session"], None)
+
+
+async def test_the_engine_names_its_run_to_an_adapter_that_logs_gh_calls(tmp_path, monkeypatch):
+    """#3145: a run session's own `gh` calls must carry the run id. The engine owns the run id, so it names it to the
+    adapter, and the adapter puts it in every session it starts."""
+    monkeypatch.setenv("SG_STATE", str(tmp_path / "state"))
+    seen = {}
+
+    class Adapter(ScriptedAdapter):
+        def bind_caller(self, run_id, state_dir=None):
+            seen.update(run_id=run_id, state_dir=state_dir)
+
+    a = Adapter({"a": {"output": {"x": 1}, "spend": 0.1}})
+    d = doc([agent("a", output_key="x")], ["a"])
+    eng = Engine(from_doc(d), a, tmp_path / "run", target=make_repo(tmp_path / "repo"))
+    assert seen == {"run_id": eng.run_id, "state_dir": str(tmp_path / "state")}, seen

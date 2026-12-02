@@ -28,6 +28,9 @@ from squad.adapter import AdapterError, CallRequest, CallResult, MessageOverCeil
 from squad.stall import StallWatch
 
 STOP_REASONS = {"error_max_budget_usd": "spend_cap"}
+# The metering `gh` a session runs first on its PATH (#3145): every call it makes is measured and logged by ghmeter.py.
+SESSION_BIN = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
+                           "contrib", "squad-goal", "scripts", "session-bin")
 OUTPUT_CAP_TEXT = "output token maximum"
 FENCE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.S)
 ESCAPE = re.compile(r"\\(.)", re.S)     # one backslash pair; JSON allows only the escapes in JSON_ESCAPES
@@ -300,6 +303,14 @@ class SdkAdapter:
         self.extra_options = dict(extra_options or {})
         self.log_compaction, self.hook_timeout, self.sink = log_compaction, hook_timeout, None
         self.progress_seconds = progress_seconds
+        self.gh_caller: str | None = None      # the run id every session's `gh` line names (#3145)
+        self.gh_log_dir: str | None = None     # the profile state directory that line lands in
+
+    def bind_caller(self, run_id: str, state_dir: str | None = None) -> None:
+        """Name the run to every session this adapter starts (#3145): the metering `gh` (`session-bin/gh`, ghmeter.py)
+        writes each call to the log of the profile, with the run id as its caller, so a session's own points are
+        attributed and counted."""
+        self.gh_caller, self.gh_log_dir = run_id, state_dir or None
 
     @classmethod
     def from_defaults(cls, cfg, root=None, **kw):
@@ -386,6 +397,14 @@ class SdkAdapter:
         prof = {var: os.environ[var] for var in ("SG_PROFILE", "SG_PROFILES_DIR") if os.environ.get(var)}
         if prof:     # #664: the worktree's own prepush.sh resolves the same profile the loop uses
             kw["env"] = {**kw.get("env", {}), **prof}
+        env = dict(kw.get("env") or {})
+        path = env.get("PATH") or os.environ.get("PATH", "")
+        env["PATH"] = os.pathsep.join(x for x in (SESSION_BIN, path) if x)   # #3145: the metering `gh` runs first
+        if self.gh_caller:    # #3145: every call this session makes is one line, named by the run id
+            env["SG_GH_CALLER"] = self.gh_caller
+        if self.gh_log_dir:
+            env["SG_GH_LOG_DIR"] = self.gh_log_dir
+        kw["env"] = env
         if req.instructions:     # the role text joins the system prompt after the shared contract; the user message holds only the JSON
             sp = kw.get("system_prompt")
             sp = dict(sp) if isinstance(sp, dict) else {"type": "preset", "preset": "claude_code"}
