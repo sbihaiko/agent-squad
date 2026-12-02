@@ -15,8 +15,10 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -286,3 +288,45 @@ def hub():
     return mod
 
 
+
+
+# --- the points of one hour, per caller, over every profile (#3145) ---------------------------------------------------
+
+def _line(at: str, pass_name: str, cost: str, transport: str = "GraphQL") -> str:
+    return f"{at} {transport} graphql miss answer {pass_name} {cost} 4000"
+
+
+def test_the_points_of_the_last_hour_are_named_per_caller_over_every_profile(tmp_path):
+    """#3145: about 3300 points of one hour had no line in any profile's log, and the callers were unknown. One command
+    reads every profile's log and prints the points each caller spent in the last hour."""
+    for name, lines in {
+        "agent-squad": [
+            _line("2025-10-09T08:40:00Z", "landing", "11"),
+            _line("2025-10-09T08:50:00Z", "run-20261202-1a2b3c", "5"),
+            _line("2025-10-09T08:51:00Z", "hub", "7"),
+            _line("2025-10-09T08:52:00Z", "landing", "4"),
+            _line("2025-10-09T07:00:00Z", "landing", "900"),   # older than the hour: not counted
+            _line("2025-10-09T08:53:00Z", "hub", "-"),          # no reading: no points to count
+            "2025-10-09T08:54:00Z REST repos/o/r/labels hit answer hub - -",
+        ],
+        "emu": [_line("2025-10-09T08:30:00Z", "hub", "2")],
+        "_shared": [_line("2025-10-09T08:30:00Z", "hub", "500")],   # not a profile's state directory
+    }.items():
+        d = tmp_path / name
+        d.mkdir()
+        (d / "api.log").write_text("\n".join(lines) + "\n")
+    rows = ghspend.points(base=tmp_path, now=T0 + 60)
+    assert rows == [("landing", 15, 2), ("hub", 9, 2), ("run-20261202-1a2b3c", 5, 1)], rows
+
+
+def test_the_points_command_prints_one_line_per_caller(tmp_path):
+    """The operator runs one command; its output is the table, one caller per line. The line is stamped relative to now,
+    because the command reads the last hour of the machine's clock, not a fixed date."""
+    d = tmp_path / "agent-squad"
+    d.mkdir()
+    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 30))
+    (d / "api.log").write_text(_line(at, "hub", "9") + "\n")
+    out = subprocess.run([sys.executable, str(SCRIPTS / "ghspend.py"), "points", str(tmp_path)],
+                         capture_output=True, text=True, env={**os.environ, "SG_STATE_BASE": str(tmp_path)})
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split("\t")[0] == "hub" and out.stdout.split()[1] == "9", out.stdout

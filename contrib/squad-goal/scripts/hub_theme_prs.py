@@ -233,7 +233,7 @@ def open_prs_of(repo):
     """The open pull requests of ONE repository, through the door's open-list read (ADR-0277): one aggregate request. A
     refusal or a failure raises, so the caller keeps that repository's last good rows instead of an empty lane (#851).
     A fact the door's read does not return stays None, so the page draws `?` for it and never a passing word."""
-    r = ghread.read(f"repos/{repo}/pulls?state=open&per_page=100")
+    r = ghread.read(f"repos/{repo}/pulls?state=open&per_page=100", state=STATE, pass_name="hub")
     if not r.is_answer: raise RuntimeError(r.line())
     return [{"n": p["number"], "t": p.get("title") or "", "d": bool(p.get("draft")), "u": "", "o": "",
              "h": (p.get("head") or {}).get("sha") or "", "base": (p.get("base") or {}).get("ref") or None, "ms": "",

@@ -698,13 +698,26 @@ def _aggregate_read(fact: Fact, value: dict[str, Any], headers: dict[str, str]) 
     return Read(kind=ANSWER, answer=shaped, body=json.dumps(shaped), partial=tuple(partial), cost=cost, remaining=remaining)
 
 
-def read(route: str, transport: TransportFn | None = None) -> Read:
+def read(route: str, transport: TransportFn | None = None, state: Path | str | None = None,
+         pass_name: str | None = None) -> Read:
     """Read one route. Returns an answer, a refusal, or a failure -- never a mixture, and never `[]` for a refusal.
 
     An aggregate route is answered by its fact, whichever transport answered it; every other route is answered as it
     arrives. A single issue route carries the derived `blocked_by` its list carries, so a caller that falls back to one
     issue reads the same fact it would have read from the repository's list.
+
+    A caller that names a `state` gets one call-log line for the read (#3145): the hub runs outside the loop's
+    environment and names its profile's own state directory, so its reads land in that profile's log and not in the
+    process default. A caller that names none keeps the module silent; the CLI logs its own read.
     """
+    out = _read(route, transport)
+    if state is not None:
+        log_call(state, route, MISS, out.kind, pass_name=pass_name, cost=out.cost, remaining=out.remaining)
+    return out
+
+
+def _read(route: str, transport: TransportFn | None = None) -> Read:
+    """`read` without the log: the outcome contract alone, so one read is one line whichever caller asks."""
     fact = aggregate(route)
     res = (transport or gh_transport)(route)
     body, headers = _split_headers(res.body)
@@ -727,6 +740,44 @@ def read(route: str, transport: TransportFn | None = None) -> Read:
                 cost=cost, remaining=remaining)
 
 
+_POINTS_ASKED = re.compile(r"\brateLimit\s*\{")
+_NOT_A_QUERY = re.compile(r"^\s*(?:mutation|subscription|fragment)\b")   # `rateLimit` is on the query root alone
+POINTS_FIELD = " rateLimit { cost remaining } "
+
+
+def with_points(query: str) -> str:
+    """The query with `rateLimit { cost remaining }` in its top-level selection set, unless it already asks (#3145).
+
+    The cost of a GraphQL call is only known when the question asks for it, and the hub's own queries never did, so its
+    lines in the call log carried no points. One insertion at the top-level selection set (`{` outside a string and
+    outside the variable definitions) makes every answer carry its own reading, and the door logs it. A query already
+    asking, or one whose top-level selection set this reader cannot find, is returned unchanged: an unknown shape is
+    left to the caller, never half-rewritten."""
+    if _POINTS_ASKED.search(query) or _NOT_A_QUERY.match(query):
+        return query
+    quoted = False
+    depth = 0   # parentheses: the variable definitions and the arguments of the operation
+    i = 0
+    while i < len(query):
+        c = query[i]
+        if quoted:
+            if c == "\\":
+                i += 2
+                continue
+            if c == '"':
+                quoted = False
+        elif c == '"':
+            quoted = True
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth = max(0, depth - 1)
+        elif c == "{" and depth == 0:
+            return query[: i + 1] + POINTS_FIELD + query[i + 1:]
+        i += 1
+    return query
+
+
 def graphql_argv(query: str, variables: dict[str, Any] | None = None) -> list[str]:
     """The argv a GraphQL read runs: `graphql -f query=<query>`, then one typed `-F` per variable.
 
@@ -741,14 +792,18 @@ def graphql_argv(query: str, variables: dict[str, Any] | None = None) -> list[st
 
 
 def graphql_read(query: str, variables: dict[str, Any] | None = None, transport: TransportFn | None = None,
-                 timeout: float | None = None, pass_name: str | None = None) -> Read:
+                 timeout: float | None = None, pass_name: str | None = None, state: Path | str | None = None) -> Read:
     """One GraphQL read of a query no aggregate route names, through the same three-outcome contract (`read`), and one
-    call-log line for it: the outcome, and the pass that spent it (`pass_name`, else `SG_GH_PASS`).
+    call-log line for it: the outcome, the points the call spent, and the pass that spent it (`pass_name`, else
+    `SG_GH_PASS`).
 
-    The transport is injectable like every other read's, so a caller's test names the outcomes and no test touches the
-    network. The default transport runs the argv `graphql_argv` builds, with `--include` for the request id.
+    The query is sent with `rateLimit { cost remaining }` added when the caller did not ask for it (`with_points`), so
+    every line names the points its call spent (#3145). The transport is injectable like every other read's, so a
+    caller's test names the outcomes and no test touches the network. The default transport runs the argv
+    `graphql_argv` builds, with `--include` for the request id. A caller that names a `state` logs there, which is how
+    the hub writes to the log of its own profile (#3145); a caller that names none logs to `$SG_STATE`.
     """
-    argv = graphql_argv(query, variables)
+    argv = graphql_argv(with_points(query), variables)
 
     def run(route: str, when: float | None = None) -> Transport:
         p = subprocess.run(["gh", "api", "--include", *argv], capture_output=True, text=True, check=False,
@@ -758,10 +813,10 @@ def graphql_read(query: str, variables: dict[str, Any] | None = None, transport:
     try:
         res = (transport or run)("graphql")
     except (OSError, subprocess.TimeoutExpired):
-        log_call(None, "graphql", MISS, FAILED, transport="GraphQL", pass_name=pass_name)
+        log_call(state, "graphql", MISS, FAILED, transport="GraphQL", pass_name=pass_name)
         raise
     out = _graphql_outcome(res)
-    log_call(None, "graphql", MISS, out.kind, transport="GraphQL", pass_name=pass_name,
+    log_call(state, "graphql", MISS, out.kind, transport="GraphQL", pass_name=pass_name,
              cost=out.cost, remaining=out.remaining)
     return out
 
@@ -888,10 +943,16 @@ def state_dir() -> Path:
     return Path(os.environ.get(STATE_ENV) or Path.home() / ".cache" / "squad-goal")
 
 
+def valid_pass(name: str) -> bool:
+    """0 when `name` is a caller a log line may carry: one lowercase word, as `SG_GH_PASS` names a pass and a run id names
+    a session (#3145, `ghmeter.py`). A name with a space or a capital would break the line's eight fields."""
+    return bool(_PASS.match(name or ""))
+
+
 def current_pass() -> str:
     """The pass that is spending: `SG_GH_PASS` when it is one lowercase word, else `unattributed` (never a guess)."""
     name = os.environ.get(PASS_ENV, "")
-    return name if _PASS.match(name) else UNATTRIBUTED
+    return name if valid_pass(name) else UNATTRIBUTED
 
 
 def transport_name(route: str) -> str:

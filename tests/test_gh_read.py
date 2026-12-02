@@ -438,3 +438,76 @@ def test_a_graphql_read_that_never_reaches_github_is_logged_as_failed(tmp_path, 
 def test_an_integer_write_field_is_sent_typed_so_github_reads_a_number():
     argv = ghread.write_argv("repos/o/r/issues/3/dependencies/blocked_by", "POST", {"issue_id": 42, "note": "x"})
     assert argv == ["--method", "POST", "repos/o/r/issues/3/dependencies/blocked_by", "-F", "issue_id=42", "-f", "note=x"]
+
+
+# --- every GraphQL call names its points, and lands in the log of the caller's profile (#3145) ----------------------
+
+def test_a_query_that_does_not_ask_for_its_points_gets_the_reading_added():
+    """#3145: the hub asks GitHub with queries it builds itself, and none of them asked for `rateLimit`, so its lines
+    carried no cost. The door adds the reading to every query it runs, so one line names the points the call spent."""
+    query = 'query($n:Int!){repository(owner:"o",name:"r"){issue(number:$n){bodyHTML}}}'
+    sent = ghread.with_points(query).replace(" ", "")
+    assert "rateLimit{costremaining}" in sent, sent
+    assert "issue(number:$n){bodyHTML}" in sent, "the caller's own selection stays whole"
+
+
+def test_a_query_that_already_asks_for_its_points_is_left_alone():
+    query = "query{rateLimit{cost remaining} viewer{login}}"
+    assert ghread.with_points(query) == query
+
+
+def test_a_mutation_or_a_fragment_is_never_rewritten():
+    """`rateLimit` sits on the query root, so a mutation that selected it could be refused, and a fragment's selection
+    set is not the operation's: the door adds its reading only to a query, and leaves every other shape to its caller."""
+    for shape in ("mutation{addStar(input:$in){clientMutationId}}",
+                  "fragment f on Issue{title}",
+                  "subscription{issues{title}}"):
+        assert ghread.with_points(shape) == shape, shape
+
+
+def test_every_graphql_read_costs_the_points_of_a_query_that_did_not_ask(tmp_path, monkeypatch):
+    """The answer's own `rateLimit` is the cost, and the door asks for it even when its caller did not."""
+    monkeypatch.setenv("SG_STATE", str(tmp_path))
+    seen = {}
+
+    class Proc:
+        returncode = 0
+        stdout = '{"data":{"rateLimit":{"cost":3,"remaining":4000},"viewer":{"login":"x"}}}'
+        stderr = ""
+
+    def run(argv, **kw):
+        seen["argv"] = argv
+        return Proc()
+
+    monkeypatch.setattr(ghread.subprocess, "run", run)
+    out = ghread.graphql_read("query{viewer{login}}", pass_name="hub")
+    assert out.is_answer
+    assert any("rateLimit{costremaining}" in a.replace(" ", "") for a in seen["argv"]), seen["argv"]
+    call = ghread.parse_call((tmp_path / "api.log").read_text().splitlines()[0])
+    assert (call.cost, call.remaining) == (3, 4000), call
+
+
+def test_a_graphql_read_logs_to_the_state_its_caller_names(tmp_path, monkeypatch):
+    """#3145: the hub runs outside the loop's environment, so the door must write to the log the caller names instead of
+    the process default, or the calls land in no profile's log."""
+    monkeypatch.delenv("SG_STATE", raising=False)
+    profile = tmp_path / "profiles" / "agent-squad"
+    ghread.graphql_read("query{x}", transport=stub(0, '{"data":{"x":1}}'), state=profile, pass_name="hub")
+    assert (profile / "api.log").is_file(), "the line lands in the profile's own log"
+    assert ghread.parse_call((profile / "api.log").read_text().splitlines()[0]).pass_name == "hub"
+
+
+def test_a_read_logs_to_the_state_its_caller_names_when_it_names_one(tmp_path, monkeypatch):
+    """A REST read through the door is one line when the caller names a state: the hub's board read is one of them."""
+    monkeypatch.delenv("SG_STATE", raising=False)
+    out = ghread.read("repos/o/r/issues/7", transport=stub(0, '{"number":7}'), state=tmp_path, pass_name="hub")
+    assert out.is_answer
+    call = ghread.parse_call((tmp_path / "api.log").read_text().splitlines()[0])
+    assert (call.transport, call.route, call.pass_name) == ("GraphQL", "repos/o/r/issues/7", "hub"), call
+
+
+def test_a_read_with_no_state_logs_nothing(tmp_path, monkeypatch):
+    """The CLI logs its own read; a library caller that names no state keeps the module silent, as before."""
+    monkeypatch.setenv("SG_STATE", str(tmp_path))
+    ghread.read("repos/o/r/issues/7", transport=stub(0, '{"number":7}'))
+    assert not (tmp_path / "api.log").exists()

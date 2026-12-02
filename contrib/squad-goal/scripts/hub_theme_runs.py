@@ -112,7 +112,7 @@ def github_issue_state(n, repo=None, window=None):
     if hit is not None and hit[0] == window: return hit[1]
     try:
         r = ghread.read(f"repos/{repo}/issues/{int(n)}",
-                        lambda route: ghread.gh_transport(route, timeout=REST_TIMEOUT))
+                        lambda route: ghread.gh_transport(route, timeout=REST_TIMEOUT), state=STATE, pass_name="hub")
         state = str((r.answer or {}).get("state") or "").lower() if r.is_answer and isinstance(r.answer, dict) else None
     except Exception as e:                       # a read that does not answer is no closed state: the decision stays pending
         log_once(f"hub: issue {int(n)} state read failed: {e}")

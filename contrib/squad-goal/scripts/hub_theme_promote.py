@@ -117,7 +117,8 @@ def sub_issues(issue, repo):
     one. A refusal or a failure on any page answers its reason and no list, so a half-read spec never moves."""
     subs = []
     for page in range(1, SUB_ISSUES_MAX_PAGES + 1):
-        r = ghread.read(f"repos/{repo}/issues/{issue}/sub_issues?per_page={SUB_ISSUES_PAGE}&page={page}")
+        r = ghread.read(f"repos/{repo}/issues/{issue}/sub_issues?per_page={SUB_ISSUES_PAGE}&page={page}",
+                        state=STATE, pass_name="hub")
         if not r.is_answer: return None, r.line()[:300]
         if not isinstance(r.answer, list): return None, "sub-issues: the read did not answer a list"
         subs += r.answer
@@ -316,7 +317,7 @@ def priority_audit(issue, old, new, who, frm, reason):
 
 def priority_issue_row(n):
     """One issue as the inheritance rule reads it (#1979): its body, its label names and its state, from the issue read."""
-    r = ghread.read(f"repos/{REPO}/issues/{n}")
+    r = ghread.read(f"repos/{REPO}/issues/{n}", state=STATE, pass_name="hub")
     if not r.is_answer: raise RuntimeError(r.line()[:200] or f"#{n}: the issue read did not answer")
     d = r.answer if isinstance(r.answer, dict) else {}
     labels = [x.get("name") if isinstance(x, dict) else x for x in d.get("labels") or []]

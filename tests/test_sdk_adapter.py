@@ -425,3 +425,22 @@ async def test_every_message_beats_the_pulse_and_a_running_tool_is_not_silence()
     assert seen["open"] is None, "a tool that has not returned is never silence"
     assert seen["closed"] is not None and pulse.beats == 3
     assert r.output == {}
+
+
+def test_a_run_session_carries_its_caller_and_the_gh_meter_first_on_path():
+    """#3145: a run session's own `gh` calls spend points with no record. The session carries its run id as the caller,
+    the profile's state directory as the log target, and the metering `gh` first on PATH."""
+    import os
+    a = SdkAdapter(query=object(), options_cls=Options)
+    a.bind_caller("run-20261202-1a2b3c", "/state/agent-squad")
+    env = a.options(request()).kw["env"]
+    assert (env["SG_GH_CALLER"], env["SG_GH_LOG_DIR"]) == ("run-20261202-1a2b3c", "/state/agent-squad")
+    first = env["PATH"].split(os.pathsep)[0]
+    assert first.endswith("session-bin"), first
+    assert os.path.isfile(os.path.join(first, "gh")), f"the metering gh is in {first}"
+
+
+def test_a_session_the_engine_does_not_name_carries_no_caller(monkeypatch):
+    monkeypatch.delenv("SG_GH_CALLER", raising=False)
+    env = SdkAdapter(query=object(), options_cls=Options).options(request()).kw["env"]
+    assert "SG_GH_CALLER" not in env and "SG_GH_LOG_DIR" not in env

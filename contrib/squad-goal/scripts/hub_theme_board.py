@@ -554,7 +554,7 @@ def _rest_page(route):
         m = re.match(r"HTTP/[\d.]+\s+(\d{3})", res.body)
         seen["status"], seen["etag"] = (int(m.group(1)) if m else None), ghread.headers_of(res.body).get("etag", "")
         return res
-    out = ghread.read(route, transport)
+    out = ghread.read(route, transport, state=STATE, pass_name="hub")
     if seen["status"] == 304: return held[1]
     if not out.is_answer: raise RuntimeError(out.line())
     answer = out.answer or []
@@ -591,23 +591,25 @@ def open_relations(until=None):
     a read that fails, asks for another page without a cursor, or runs past the page cap is incomplete, so a caller never
     reads the cards it did not reach as issues with no parent."""
     own, name = REPO.split("/", 1)
+    query = OPEN_RELATIONS_QUERY % (own, name, RELATIONS_PAGE)
     nodes, after = [], None
     for _ in range(RELATIONS_MAX_PAGES):
         _check_deadline(until)
-        argv = ["gh", "api", "graphql", "-f", "query=" + OPEN_RELATIONS_QUERY % (own, name, RELATIONS_PAGE)]
-        if after: argv += ["-f", "cursor=" + after]
-        r = subprocess.run(argv, capture_output=True, text=True, timeout=60)   # a timeout raises, and the pass keeps the rows it had
+
+        def transport(_route, after=after):
+            argv = ["gh", "api", *ghread.graphql_argv(ghread.with_points(query), {"cursor": after} if after else None)]
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=60)   # a timeout raises, and the pass keeps the rows it had
+            return ghread.Transport(rc=r.returncode, body=r.stdout, detail=(r.stderr or "").strip())
+
+        out = ghread.graphql_read(query, None, transport=transport, timeout=60, pass_name="hub", state=STATE)
         # #3044: `gh` prints a refusal (`{"message": "API rate limit already exceeded…"}`) on stdout and exits 1. That
         # body has no `issues`, and an empty `{}` read as the last page made the read "complete" with no node, so every
         # card lost its spec parent. A refused call, an answer with `errors` (a partial page whose nodes are not
         # trusted), one with no `issues`, and one whose `pageInfo` says no last page are all an incomplete read.
-        if r.returncode != 0: return nodes, False
-        try:
-            answer = json.loads(r.stdout) or {}
-            page = ((answer.get("data") or {}).get("repository") or {}).get("issues")
-        except (TypeError, ValueError, AttributeError):
-            return nodes, False
-        if answer.get("errors") or not isinstance(page, dict): return nodes, False
+        if not out.is_answer or out.partial: return nodes, False
+        answer = out.answer if isinstance(out.answer, dict) else {}
+        page = ((answer.get("data") or {}).get("repository") or {}).get("issues")
+        if not isinstance(page, dict): return nodes, False
         nodes += [n for n in page.get("nodes") or [] if isinstance(n, dict)]
         info = page.get("pageInfo")
         if not isinstance(info, dict) or not isinstance(info.get("hasNextPage"), bool): return nodes, False
@@ -728,7 +730,7 @@ def read_one_card(n):
     One aggregate issue read carries the title, state, labels, the open blocking edges and the sub-issue count (ghread);
     the seam answers the card's own Status and holder by its item id, one call each. A read that does not answer raises,
     and the caller keeps the row it held; a card GitHub no longer carries raises SyncMissing. The read sends no write."""
-    r = ghread.read(f"repos/{REPO}/issues/{n}")
+    r = ghread.read(f"repos/{REPO}/issues/{n}", state=STATE, pass_name="hub")
     if not r.is_answer: raise RuntimeError(r.line()[:200] or "the read did not answer")
     d = r.answer
     if not isinstance(d, dict) or d.get("number") != n: raise SyncMissing(f"GitHub no longer carries #{n}")
@@ -886,7 +888,7 @@ def _fast_root():
     return "organization" if board_seam().binding.kind == "orgs" else "user"
 def _graphql(query, variables, timeout):
     """One fast-read page through the GitHub door: a refusal, a failure or a partial answer raises, so no page moves a card."""
-    out = ghread.graphql_read(query, variables, timeout=timeout, pass_name="fast-board")
+    out = ghread.graphql_read(query, variables, timeout=timeout, pass_name="fast-board", state=STATE)
     if not out.is_answer: raise RuntimeError(out.line())
     if out.partial: raise RuntimeError("partial answer: " + ", ".join(out.partial))
     return out.answer

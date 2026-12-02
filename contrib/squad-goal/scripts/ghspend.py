@@ -26,6 +26,12 @@ is the healthy floor; four in five means the snapshot is off (`SG_GH_CACHE_WINDO
 churn. Nothing here reaches the network, and nothing here writes: it reads two files and prints.
 
     python3 ghspend.py causes [state-dir]     # one cause per line: <name> TAB <brief> TAB <detail>; nothing when healthy
+    python3 ghspend.py points [base]          # one line per caller over every profile: <caller> TAB <points> TAB <calls>
+
+`points` answers #3145: about 3300 GraphQL points of one hour had no line in any profile's log, and the callers were not
+known. It reads every profile's `api.log` under the base directory (`$SG_STATE_BASE`, else the parent of `$SG_STATE`) and
+sums each caller's points for the last hour, so the log of every profile is one table. A line with no points reading
+(`-`) adds calls but no points, and the shared store `_shared` is not a profile: its lines are no caller's own spend.
 
 The brief is the short form the hub's footer shows beside the cause's name (`until 09:08:20Z, owned by landing`); the detail is
 the sentence `health.sh` alerts with. Neither holds a quote, a backslash, a tab or a newline.
@@ -50,6 +56,8 @@ MIN_CALLS_ENV = "SG_HEALTH_GH_MISS_MIN_CALLS"
 DEFAULT_RATE = 0.8
 DEFAULT_MINUTES = 30.0
 DEFAULT_MIN_CALLS = 20.0
+POINTS_MINUTES = 60.0
+BASE_ENV = "SG_STATE_BASE"
 _TAIL_BYTES = 1_000_000  # the window is minutes of a log that is rotated at two megabytes: the tail holds all of it
 
 
@@ -174,13 +182,74 @@ def causes(state: Path | str | None = None, now: float | None = None) -> list[Ca
     return [c for c in (_cooldown(base, at), _quota(base, at), _miss_rate(base, at)) if c is not None]
 
 
+def _base_dir() -> Path:
+    """The directory that holds every profile: `$SG_STATE_BASE`, else the parent of the state this process runs in."""
+    named = os.environ.get(BASE_ENV)
+    return Path(named) if named else ghread.state_dir().parent
+
+
+def _profile_dirs(base: Path) -> list[Path]:
+    """Every profile's state directory under `base`, plus `base` itself when it holds a log.
+
+    A directory whose name starts with `_` (`_shared`, `_boards`) is a shared store, not a profile: its lines are no
+    caller's own spend, and counting them twice would blame one caller for every profile's floor read."""
+    dirs = [base] if (base / ghread.LOG_FILE).exists() else []
+    try:
+        dirs += [p for p in sorted(base.iterdir()) if p.is_dir() and not p.name.startswith("_")]
+    except OSError:
+        pass
+    return dirs
+
+
+def points(base: Path | str | None = None, minutes: float = POINTS_MINUTES, now: float | None = None):
+    """Each caller's GraphQL points and calls in the last `minutes`, summed over every profile under `base`.
+
+    A line with no points reading (`-`) is one call with no points to add, so a caller's count and its sum can differ.
+    The result is sorted by points, the largest spend first, then by caller, so the top line is the one to fix."""
+    root = Path(base) if base is not None else _base_dir()
+    at = time.time() if now is None else now
+    since = at - minutes * 60
+    totals: dict[str, list[int]] = {}
+    for state in _profile_dirs(root):
+        for c in _calls(state):
+            if c.transport != "GraphQL" or c.cost is None or c.at < since:
+                continue
+            row = totals.setdefault(c.pass_name, [0, 0])
+            row[0] += c.cost
+            row[1] += 1
+    return sorted(((who, spent, calls) for who, (spent, calls) in totals.items()), key=lambda r: (-r[1], r[0]))
+
+
+def _points_args(args: list[str]) -> tuple[str | None, float] | None:
+    """`[base] [--minutes N]`, or None for a shape this command does not take."""
+    base, minutes, rest = None, POINTS_MINUTES, list(args)
+    while rest:
+        word = rest.pop(0)
+        if word == "--minutes" and rest:
+            try:
+                minutes = float(rest.pop(0))
+            except ValueError:
+                return None
+        elif base is None:
+            base = word
+        else:
+            return None
+    return base, minutes
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) not in (2, 3) or argv[1] != "causes":
-        sys.stderr.write(f"usage: {argv[0] if argv else 'ghspend.py'} causes [state-dir]\n")
-        return 64
-    for c in causes(argv[2] if len(argv) == 3 else None):
-        print(f"{c.name}\t{c.brief}\t{c.detail}")
-    return 0
+    name = argv[0] if argv else "ghspend.py"
+    if len(argv) >= 2 and argv[1] == "causes" and len(argv) in (2, 3):
+        for c in causes(argv[2] if len(argv) == 3 else None):
+            print(f"{c.name}\t{c.brief}\t{c.detail}")
+        return 0
+    if len(argv) >= 2 and argv[1] == "points" and (parsed := _points_args(argv[2:])) is not None:
+        base, minutes = parsed
+        for who, spent, calls in points(base, minutes):
+            print(f"{who}\t{spent}\t{calls}")
+        return 0
+    sys.stderr.write(f"usage: {name} causes [state-dir]\n       {name} points [base] [--minutes N]\n")
+    return 64
 
 
 if __name__ == "__main__":
