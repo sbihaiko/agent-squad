@@ -225,17 +225,26 @@ for i in js("api", f"repos/{REPO}/issues?state=open&labels=bug&per_page=100") or
     print(f"{'ADD' if APPLY else 'WOULD ADD'} #{i['number']} to board as {name} (new bug)")
     if APPLY: write(i["number"], name, add=True)
 def archive_pass():
-    """Archive the terminal cards whose issue closed past the age bound; children of an open spec stay on the board (#1931)."""
+    """Archive the terminal cards whose issue closed past the age bound; children of an open spec stay on the board (#1931).
+    The pass runs in every apply cycle and ends with one ARCHIVE line naming the count archived (#3147): a pass that
+    archived nothing and said nothing cannot be told from one that never ran."""
+    days = board_archive.after_days()
     protected = set()
     for n, row in OPEN.items():
         if "spec" in label_names(row): protected |= {int(c["number"]) for c in js("api", f"repos/{REPO}/issues/{n}/sub_issues") or []}
-    chosen = board_archive.select(ARCHIVE, repo=REPO, now=dt.datetime.now(dt.UTC), after_days=board_archive.after_days(), protected=protected)
-    if not chosen: return
-    nodes = board_archive.item_nodes(STATE.binding)
+    chosen = board_archive.select(ARCHIVE, repo=REPO, now=dt.datetime.now(dt.UTC), after_days=days, protected=protected)
+    nodes = board_archive.item_nodes(STATE.binding) if chosen else {}
     for c in chosen: c["item"] = nodes.get((REPO, c["issue"]))
     for c in chosen:
         if not c["item"]: print(f"ARCHIVE SKIPPED #{c['issue']}: the item read did not carry its card")
-    board_archive.archive([c for c in chosen if c["item"]], write=lambda node: board_archive.archive_item(node, STATE.binding.api), pace=board_archive.pace_seconds(), say=print)
-if APPLY and VOCAB == "shipped" and ARCHIVE: archive_pass()
+    ready = [c for c in chosen if c["item"]]
+    project = board_archive.project_node(STATE.binding) if ready else None
+    if ready and not project:
+        print(f"ARCHIVE: 0 archived, {len(ready)} left for the next pass: the project route carried no node id")
+        return
+    board_archive.archive(ready, write=lambda node: board_archive.archive_item(project, node, STATE.binding.api), pace=board_archive.pace_seconds(), say=print)
+if APPLY and VOCAB == "shipped": archive_pass()
+elif APPLY: print(f"ARCHIVE: not run: SG_BOARD_VOCAB is {VOCAB or 'unset'}, and the pass writes the shipped vocabulary")
+else: print("ARCHIVE: not run: RECONCILE is not apply")
 print(f"moves: {len(MOVES)}")   # the count of cards whose column changes
 sys.exit(1 if REFUSED else 0)   # a pass that could not write what it reported is a failed pass, never a quiet one
