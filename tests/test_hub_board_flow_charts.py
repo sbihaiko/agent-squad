@@ -779,7 +779,9 @@ def test_a_clustered_view_offers_a_range_control_that_prints_its_range(hub, boar
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_the_fit_button_appears_only_when_there_is_a_span_to_fit(hub, board, tmp_path):
     """#1147: Fit sits beside the zoom control only when the cards have a span to fit."""
-    _seed(hub, {1: _done(1, "2026-10-02T09:00:00Z"), 2: _done(2, "2026-10-29T09:00:00Z")})
+    now = datetime.now(UTC)   # the "all" view ends now: cards at fixed dates stop filling it as the dates age (#3141)
+    first, last = (f"{(now - timedelta(days=d)).strftime('%Y-%m-%dT%H:%M:%S')}Z" for d in (27, 0.05))
+    _seed(hub, {1: _done(1, first), 2: _done(2, last)})
     chart = _flow(hub)["lead"]["control"]["all"]
     assert chart["fit"] is None, "the spread cards fill the whole view: there is no span to fit"
     out = _lt_chart(hub, tmp_path, "lt-no-fit.js", chart)
