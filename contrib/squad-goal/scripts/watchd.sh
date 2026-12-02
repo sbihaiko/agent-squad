@@ -32,7 +32,7 @@ drivers() { local f p; { for f in "$RU"/*; do [ -e "$f" ] || continue; p=${f##*/
 # checkout ran a second loop, and each loop's wtclean deleted the other's worktrees. A `run` also claims the checkout in a
 # directory keyed by its real path, outside every state directory; the claim holds its pid and its state directory.
 ck_dir() { [ -n "${SG_CHECKOUT:-}" ] || return 1; local r; r=$(cd "$SG_CHECKOUT" 2>/dev/null && pwd -P) || return 1
-  printf '%s/%s\n' "${SG_CHECKOUT_LOCKS:-$HOME/.cache/squad-goal/checkout-locks}" "$(printf '%s' "$r" | shasum | cut -c1-16)"; }
+  printf '%s/%s\n' "${SG_CHECKOUT_LOCKS:-${SG_SHARED:?}/checkout-locks}" "$(printf '%s' "$r" | shasum | cut -c1-16)"; }
 # The state directory of a live loop of another state directory that holds this checkout, if one does.
 ck_other() { local c h s; c=$(ck_dir) || return 1; h=$(cat "$c/pid" 2>/dev/null); s=$(cat "$c/state" 2>/dev/null)
   [ -n "$h" ] && [ "$h" != "$$" ] && is_watchd "$h" || return 1
