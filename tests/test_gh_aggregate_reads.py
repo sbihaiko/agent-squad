@@ -279,6 +279,19 @@ def test_a_single_issue_carries_its_native_blockers_in_one_request():
     assert len(t.seen) == 1, "the relation rides the issue read"
 
 
+def test_the_issue_fact_carries_its_close_time_as_rest_names_it():
+    """The archive pass ages a terminal card by its issue's close (#3147): the batched issue fact is that card's read."""
+    node = {"number": 6, "title": "t", "state": "CLOSED", "closedAt": "2026-11-20T08:30:00Z", "labels": {"nodes": []}}
+    envelope = json.dumps({"data": {"repository": {"i6": node}}})
+    issue = ghread.read("repos/o/r/issues?numbers=6", transport=stub(0, envelope)).answer[0]
+    assert issue["closed_at"] == "2026-11-20T08:30:00Z"
+
+
+def test_an_open_issue_fact_carries_no_close_time():
+    issue = ghread.read(ISSUES_ROUTE, transport=stub(0, ISSUES_ENVELOPE)).answer[0]
+    assert issue["closed_at"] is None
+
+
 # --- a caller cannot tell which transport answered it -----------------------------------------------------------------
 
 
