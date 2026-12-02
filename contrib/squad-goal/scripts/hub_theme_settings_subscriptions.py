@@ -225,13 +225,27 @@ def no_browser_dir():
             f.chmod(0o755)
         NOBROWSE = d
     return NOBROWSE
+def _agy_asks_for_login(text):
+    """True when agy's output carries its interactive login prompt. The CLI prints it, then waits for a browser or a
+    pasted code, so the probe's deadline arrives before any quota line does; the row must name the expired login."""
+    t = (text or "").lower()
+    return any(s in t for s in ("authentication required", "log in with your google account",
+                                "paste the authorization code"))
 def q_agy():
     """`agy -p /quota` prints one line per model group (no model call): name, `Weekly Limit Remaining`, N%, reset ISO. The Gemini group is the Google plan's.
 
     A probe is not a login: it never opens a browser (see `no_browser_dir`), and a CLI that answers `not
-    authenticated` reads as no quota at all."""
+    authenticated` reads as no quota at all. An expired login makes agy print its login prompt and wait past the
+    deadline; the row names that login and the command that starts it again (#3138), never a bare timeout."""
     env = {**os.environ, "PATH": f"{no_browser_dir()}:{os.environ.get('PATH', '')}", "BROWSER": "/usr/bin/true"}
-    r = subprocess.run(["agy", "-p", "/quota"], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL, env=env)
+    try:
+        r = subprocess.run(["agy", "-p", "/quota"], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL, env=env)
+    except subprocess.TimeoutExpired as e:
+        # the prompt rides stdout in the report and stderr in a live probe: read both, whatever their type
+        seen = "".join(x.decode("utf-8", "replace") if isinstance(x, bytes) else (x or "") for x in (e.stdout, e.stderr))
+        if _agy_asks_for_login(seen):
+            return {"windows": [], "unavailable": True, "err": "the agy login expired: run agy to log in again"}
+        raise   # no login prompt: the timeout stands as the reason
     if "not authenticated" in (r.stdout + r.stderr).lower():
         return None
     w = agyquota.gemini_window(r.stdout)   # review.sh reads the agy-limited reset through the same module

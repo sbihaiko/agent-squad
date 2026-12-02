@@ -57,3 +57,35 @@ def test_an_unauthenticated_agy_reads_as_no_quota(hub, monkeypatch):
     agy.chmod(0o755)
     monkeypatch.setenv("PATH", f"{d}:{os.environ['PATH']}")
     assert hub.q_agy() is None
+
+
+LOGIN_PROMPT = ("Authentication required. Please visit the URL to log in:\n"
+                "  https://accounts.google.com/o/oauth2/auth?client_id=x\n\n"
+                "Waiting for authentication (timeout 60s)...\n"
+                "Or, paste the authorization code here and press Enter:\n")
+
+
+@pytest.mark.parametrize("stream", ["output", "stderr"])
+def test_an_expired_agy_login_names_the_login_not_a_timeout(hub, monkeypatch, stream):
+    """The expired login: agy asks for an interactive login and waits past the probe's deadline. The Usage row must
+    say the login expired and name the command that logs in again, never a bare timeout (#3138). The prompt rides
+    stdout in the report and stderr in a live probe, so the probe reads both."""
+    def fake_run(*a, **k):
+        raise subprocess.TimeoutExpired(a[0], 20, **{stream: LOGIN_PROMPT})
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(hub, "quota", {})
+    hub.quota_store("gemini", hub.q_agy)
+    err = hub.quota_row("gemini")["err"]
+    assert "login expired" in err.lower()
+    assert "agy" in err and "log in" in err.lower()
+    assert "timed out" not in err.lower()
+
+
+def test_a_timeout_with_no_login_prompt_still_reads_as_a_timeout(hub, monkeypatch):
+    """A probe that never asked for a login keeps its timeout reason, so the new login branch never hides a hang."""
+    def fake_run(*a, **k):
+        raise subprocess.TimeoutExpired(a[0], 20, output="", stderr="")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(hub, "quota", {})
+    hub.quota_store("gemini", hub.q_agy)
+    assert "timed out" in hub.quota_row("gemini")["err"].lower()
