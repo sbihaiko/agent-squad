@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Archive the terminal cards of closed issues once they are old enough, one paced write at a time (#1931)."""
 import datetime as dt
+import json
 import os
 import time
 
 TERMINAL_COLUMNS = ("Closed", "Abandoned")
-ARCHIVE_QUERY = "mutation($item: ID!) { archiveProjectV2Item(input: {itemId: $item}) { item { id } } }"
+# The mutation carries the project the card belongs to: GitHub refuses an archive without it (#3147).
+ARCHIVE_QUERY = ("mutation($project: ID!, $item: ID!) "
+                 "{ archiveProjectV2Item(input: {projectId: $project, itemId: $item}) { item { id } } }")
 
 
 class RateLimited(RuntimeError):
@@ -41,11 +44,20 @@ def item_nodes(binding):
     return nodes
 
 
-def archive_item(node_id, api):
+def project_node(binding):
+    """The board's own node id, read from the project route the binding owns: the archive mutation requires it, and a
+    board read that does not answer names no id (#3147)."""
+    try: d = json.loads(binding.api(binding.base))
+    except (RuntimeError, ValueError): return None
+    return d.get("node_id") if isinstance(d, dict) else None
+
+
+def archive_item(project, node_id, api):
     """Archive one card through the board binding's call site (`api`, issue_state.BoardBinding.api), never a `gh` of
-    its own (ADR-0277): the binding logs each call and retries a server error."""
+    its own (ADR-0277): the binding logs each call and retries a server error. The project rides the write because
+    GitHub requires it, and its absence refuses every archive (#3147)."""
     try:
-        api("graphql", "-f", f"query={ARCHIVE_QUERY}", "-f", f"item={node_id}")
+        api("graphql", "-f", f"query={ARCHIVE_QUERY}", "-f", f"project={project}", "-f", f"item={node_id}")
     except RuntimeError as e:
         text = str(e).strip()
         if "rate limit" in text.lower() or "RATE_LIMITED" in text or "submitted too quickly" in text: raise RateLimited(text[:200])
@@ -53,6 +65,8 @@ def archive_item(node_id, api):
 
 
 def archive(cards, *, write, pace, sleep=time.sleep, say=print):
+    """Archive the cards one paced write at a time, and end with the one count line every pass writes (#3147): a pass
+    that archived nothing and said nothing cannot be told from one that never ran."""
     done = []
     for k, c in enumerate(cards):
         if k and pace: sleep(pace)
@@ -63,4 +77,5 @@ def archive(cards, *, write, pace, sleep=time.sleep, say=print):
         except RuntimeError as e:
             say(f"ARCHIVE REFUSED #{c['issue']}: {e}"); continue
         done.append(c["issue"]); say(f"ARCHIVED #{c['issue']}")
+    say(f"ARCHIVE: {len(done)} archived, {len(cards) - len(done)} left for the next pass")
     return done

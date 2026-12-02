@@ -79,7 +79,22 @@ def test_writes_are_paced_and_stop_on_a_rate_limit_naming_each_archived_card(no_
     assert done == [1]
     assert writes == ["PVTI_1", "PVTI_2"]
     assert sleeps == [2.0]
-    assert said == ["ARCHIVED #1", "ARCHIVE STOPPED: secondary rate limit; 1 archived, 2 left for the next pass"]
+    assert said == ["ARCHIVED #1", "ARCHIVE STOPPED: secondary rate limit; 1 archived, 2 left for the next pass",
+                    "ARCHIVE: 1 archived, 2 left for the next pass"]
+
+
+def test_a_pass_names_the_count_it_archived_in_one_line(no_github):
+    said = []
+    done = ba.archive([card(1), card(2)], write=lambda item: None, pace=0, say=said.append)
+    assert done == [1, 2]
+    assert said == ["ARCHIVED #1", "ARCHIVED #2", "ARCHIVE: 2 archived, 0 left for the next pass"]
+
+
+def test_a_pass_with_nothing_to_archive_still_names_the_zero(no_github):
+    """A pass that archives nothing and says nothing is a pass no log can tell from one that never ran (#3147)."""
+    said = []
+    assert ba.archive([], write=lambda item: None, pace=0, say=said.append) == []
+    assert said == ["ARCHIVE: 0 archived, 0 left for the next pass"]
 
 
 def test_an_archived_card_is_no_card_to_the_readers(tmp_path):
@@ -96,11 +111,38 @@ def test_archive_write_reads_a_rate_limit_answer_as_a_stop():
     def api(*args, **kwargs):
         raise RuntimeError("was submitted too quickly: secondary rate limit")
     with pytest.raises(ba.RateLimited):
-        ba.archive_item("PVTI_1", api)
+        ba.archive_item("PVT_p", "PVTI_1", api)
 
 
 def test_archive_write_goes_through_the_binding_call_site():
     """The write is the binding's call, never a `gh` of the archive pass's own (ADR-0277)."""
     calls = []
-    ba.archive_item("PVTI_1", lambda *args, **kwargs: calls.append(args) or "")
+    ba.archive_item("PVT_p", "PVTI_1", lambda *args, **kwargs: calls.append(args) or "")
     assert calls and calls[0][0] == "graphql" and "item=PVTI_1" in calls[0]
+
+
+def test_the_archive_mutation_names_the_project_it_requires():
+    """GitHub's archiveProjectV2Item carries a required projectId: a write without it is refused, so no card is archived (#3147)."""
+    calls = []
+    ba.archive_item("PVT_p", "PVTI_1", lambda *args, **kwargs: calls.append(args) or "")
+    assert "projectId: $project" in calls[0][2], "the mutation asks the project the write needs"
+    assert "project=PVT_p" in calls[0]
+
+
+def test_project_node_reads_the_board_route_the_binding_owns():
+    class Binding:
+        base = "/users/o/projectsV2/5"
+
+        def api(self, *args):
+            assert args == (self.base,), "the project's own route answers its node id"
+            return '{"node_id": "PVT_p", "title": "Squad Board"}'
+    assert ba.project_node(Binding()) == "PVT_p"
+
+
+def test_project_node_is_none_when_the_board_route_does_not_answer():
+    class Binding:
+        base = "/users/o/projectsV2/5"
+
+        def api(self, *args):
+            raise RuntimeError("HTTP 502")
+    assert ba.project_node(Binding()) is None
