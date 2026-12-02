@@ -3,6 +3,8 @@
 # Regression test for reconcile.py's scope: RECONCILE_MIN floors open issues only; a closed issue of any number reaches Done (stub gh and board.sh, no network).
 # And for its watermark (#246): a recomputed column lower in the shipped flow than the one the card carries is refused and reported
 # by name, never written; a card behind the recomputed column moves forward as it always did; a revert keeps the column and adds the tag.
+# And for its archive pass (#3147): the batched issue fact carries the close time, so a terminal card past the age bound is archived
+# with the project the mutation requires, and every pass names its count in one ARCHIVE line.
 # usage: bash test-reconcile.sh [path/to/reconcile.py]
 unset SG_GH_PASS   # the reconciler names its own reads; a pass name the enclosing loop exported is not this suite's
 # Hermetic as the day pass runs every suite (#2307): a caller's SG_* and SERIAL_* never answer for this one. A leaked
@@ -21,14 +23,17 @@ cat > "$T/bin/gh" <<'J'
 echo "$*" >> "TMPDIR/ghcalls"   # every gh call of a pass, for the call count (#853)
 case "$*" in
   "api users/x") echo '{"type":"User"}';;
+  *"archiveProjectV2Item"*) echo "$*" >> "TMPDIR/archives"; echo '{"data":{}}';;   # the archive mutation the binding sends (#3147)
   *"/fields"*) echo '[{"id":7,"name":"Status"}]';;
-  *"/items"*) printf '1090\tTodo\thttps://api.github.com/repos/x/y\n1092\tTesting\thttps://api.github.com/repos/x/y\n1095\tTodo\thttps://api.github.com/repos/x/y\n1110\tTesting\thttps://api.github.com/repos/x/y\n1120\tTodo\thttps://api.github.com/repos/x/y\n1130\tBlocked\thttps://api.github.com/repos/x/y\n1140\tDone\thttps://api.github.com/repos/x/y\n1150\tTodo\thttps://api.github.com/repos/x/y\n1160\tTodo\thttps://api.github.com/repos/x/y\n1170\tClosed\thttps://api.github.com/repos/x/y\n1180\tTodo\thttps://api.github.com/repos/x/y\n1185\tTodo\thttps://api.github.com/repos/x/y\n1190\tAbandoned\thttps://api.github.com/repos/x/y\n';;   # the one Status read of the seam: number, state, repository url (#1932: the three close-reason cases)
+  *"&fields"*) printf '1090\tTodo\thttps://api.github.com/repos/x/y\n1092\tTesting\thttps://api.github.com/repos/x/y\n1095\tTodo\thttps://api.github.com/repos/x/y\n1110\tTesting\thttps://api.github.com/repos/x/y\n1120\tTodo\thttps://api.github.com/repos/x/y\n1130\tBlocked\thttps://api.github.com/repos/x/y\n1140\tDone\thttps://api.github.com/repos/x/y\n1150\tTodo\thttps://api.github.com/repos/x/y\n1160\tTodo\thttps://api.github.com/repos/x/y\n1170\tClosed\thttps://api.github.com/repos/x/y\n1180\tTodo\thttps://api.github.com/repos/x/y\n1185\tTodo\thttps://api.github.com/repos/x/y\n1190\tAbandoned\thttps://api.github.com/repos/x/y\n1195\tClosed\thttps://api.github.com/repos/x/y\n1196\tClosed\thttps://api.github.com/repos/x/y\n';;   # the one Status read of the seam: number, state, repository url (#1932: the three close-reason cases)
+  *"/items"*) printf '1090\tPVTI_1090\thttps://api.github.com/repos/x/y\n1170\tPVTI_1170\thttps://api.github.com/repos/x/y\n1190\tPVTI_1190\thttps://api.github.com/repos/x/y\n1195\tPVTI_1195\thttps://api.github.com/repos/x/y\n1196\tPVTI_1196\thttps://api.github.com/repos/x/y\n';;   # the item read the archive pass makes: number, node id, repository url (#3147)
+  *"/projectsV2/4") echo '{"node_id":"PVT_proj"}';;   # the project the archive mutation carries (#3147)
   *"--method POST"*"/labels"*) echo "$*" >> "TMPDIR/tags"; echo '[]';;   # the tag a refused move back writes: the tag plus a new issue, never a card moved back
   *"--method DELETE"*"/labels"*) echo "$*" >> "TMPDIR/deletes"; echo '{}';;   # a holder-label clear: the reconciler sends none (#1678)
   *"/labels"*) echo "$*" >> "TMPDIR/tagreads"; if [ -n "$HAS_TAG" ]; then echo '[{"name":"reverted"}]'; else echo '[]'; fi;;   # the labels the issue carries now
   *"issue(number:"*) b=''; sep=''
     for n in $(echo "$*" | /usr/bin/grep -oE 'issue\(number: [0-9]+' | /usr/bin/grep -oE '[0-9]+'); do r=$("$0" api "repos/x/y/issues/$n" 2>/dev/null)
-      b="$b$sep\"i$n\":$(jq -c --argjson n "$n" --argjson r "$r" '{number:$n,title:"t",body:($r.body//""),state:(($r.state//"open")|ascii_upcase),stateReason:(if $r.state_reason then ($r.state_reason|ascii_upcase) else null end),createdAt:null,labels:{nodes:($r.labels//[])},blockedBy:{nodes:[]},subIssuesSummary:{total:0,completed:0},subIssues:{nodes:[]},comments:{nodes:[]}}' <<<"{}")"; sep=','; done
+      b="$b$sep\"i$n\":$(jq -c --argjson n "$n" --argjson r "$r" '{number:$n,title:"t",body:($r.body//""),state:(($r.state//"open")|ascii_upcase),stateReason:(if $r.state_reason then ($r.state_reason|ascii_upcase) else null end),createdAt:null,closedAt:($r.closed_at//null),labels:{nodes:($r.labels//[])},blockedBy:{nodes:[]},subIssuesSummary:{total:0,completed:0},subIssues:{nodes:[]},comments:{nodes:[]}}' <<<"{}")"; sep=','; done
     echo "{\"data\":{\"repository\":{$b}}}" ;;   # the GraphQL fact: one alias per issue asked, whether the route named one issue or a numbers= list (#1648)   # the single-issue read is the GraphQL fact: its state, body and labels are the REST answer below
   *"issues(states: OPEN"*) if [ -n "$OPEN_GRAPHQL" ]; then cat "$OPEN_GRAPHQL"; else echo '{"data":{"repository":{"issues":{"pageInfo":{"hasNextPage":false},"nodes":[{"number":1093,"title":"t","body":"","state":"OPEN"},{"number":1095,"title":"t","body":"","state":"OPEN"},{"number":1120,"title":"t","body":"## Blocked by\n\n- #1093\n","state":"OPEN"},{"number":1140,"title":"t","body":"","state":"OPEN"},{"number":1150,"title":"t","body":"","state":"OPEN"},{"number":1160,"title":"t","body":"","state":"OPEN"}]}}}}'; fi;;   # the open-issue aggregate, one GraphQL request (#853); a case overrides it to carry labels (#1678)
   *"issues/1090") if [ -n "$ISSUE_1090" ]; then cat "$ISSUE_1090"; else echo '{"state":"closed","body":""}'; fi;;
@@ -50,6 +55,10 @@ case "$*" in
   *"issues/1180") echo '{"state":"closed","state_reason":"not_planned","body":""}';;
   *"issues/1185") echo '{"state":"closed","state_reason":"completed","body":""}';;
   *"issues/1190") echo '{"state":"closed","state_reason":"not_planned","body":""}';;
+  # The archive pass (#3147): #1195 closed past the seven-day bound, so its closed terminal card is archived; #1196 closed
+  # inside the bound, so it stays on the board.
+  *"issues/1195") echo '{"state":"closed","state_reason":"completed","closed_at":"2020-01-01T00:00:00Z","body":""}';;
+  *"issues/1196") echo "{\"state\":\"closed\",\"state_reason\":\"completed\",\"closed_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"body\":\"\"}";;
   *"issues?state=open&labels=bug"*) echo '[]';;
   *"issues?state=open"*) echo "${OPEN_ISSUES:-[]}";;
 esac
@@ -102,7 +111,7 @@ case "$m" in *"x 4 Code Complete 1150"*) ok "a forward move carries the same fou
 dry=$(SG_BOARD_VOCAB=shipped python3 "$T/s/reconcile.py" 2>&1)
 case "$dry" in *"#1170"*) ko "a dry pass filed a line for #1170, already in Closed: '$dry'";; *) ok "a card in its earned column draws no line in a dry pass";; esac
 case "$dry" in *"WOULD MOVE #1090 Todo -> Closed (issue closed)"*) ok "a card in another column draws its line in a dry pass";; *) ko "no WOULD MOVE line for #1090: '$dry'";; esac
-rm -f "$T/moves"; ap=$(SG_BOARD_VOCAB=shipped RECONCILE=apply python3 "$T/s/reconcile.py" 2>&1); m=$(cat "$T/moves" 2>/dev/null)
+rm -f "$T/moves" "$T/archives"; ap=$(SG_BOARD_VOCAB=shipped RECONCILE=apply python3 "$T/s/reconcile.py" 2>&1); m=$(cat "$T/moves" 2>/dev/null)
 case "$ap" in *"#1170"*) ko "an apply pass filed a line for #1170, already in Closed: '$ap'";; *) ok "a card in its earned column draws no line under apply";; esac
 case "$m" in *1170*) ko "the no-op card #1170 reached the writer: '$m'";; *) ok "a card in its earned column sends no writer call";; esac
 case "$ap" in *"MOVE #1090 Todo -> Closed (issue closed)"*) ok "a card in another column draws its line under apply";; *) ko "no MOVE line for #1090: '$ap'";; esac
@@ -121,6 +130,15 @@ case "$ap" in *"MOVE #1185 Todo -> Closed (issue closed)"*) ok "the completed mo
 case "$ap" in *"#1190"*) ko "a card already in Abandoned drew a line: '$ap'";; *) ok "a card already in Abandoned draws no line";; esac
 case "$m" in *1190*) ko "the Abandoned card #1190 reached the writer: '$m'";; *) ok "a card already in Abandoned sends no writer call";; esac
 case "$ap" in *"moves: 7"*) ok "the final count is the moves made";; *) ko "the final count is not the seven moves made: '$ap'";; esac
+# The archive pass (#3147): the batched issue fact carries the close time, so a terminal card past the age bound is selected;
+# the write names the project the mutation requires; the pass ends with one count line; and a dry pass names its own stop.
+case "$ap" in *"ARCHIVED #1195"*) ok "a closed terminal card past the age bound is archived";; *) ko "#1195 was not archived: '$ap'";; esac
+case "$ap" in *"#1196"*) ko "a card closed inside the age bound was archived: '$ap'";; *) ok "a card closed inside the seven-day bound stays";; esac
+case "$ap" in *"ARCHIVE: 1 archived, 0 left for the next pass"*) ok "the pass names the count it archived in one line";; *) ko "the pass wrote no single archive line: '$ap'";; esac
+arch=$(cat "$T/archives" 2>/dev/null)
+case "$arch" in *"project=PVT_proj"*) ok "the archive write names the project the mutation requires";; *) ko "the archive write carried no project: '$arch'";; esac
+case "$arch" in *"item=PVTI_1195"*) ok "the archive write names the card's item node";; *) ko "the archive write carried no item node: '$arch'";; esac
+case "$dry" in *"ARCHIVE: not run: RECONCILE is not apply"*) ok "a dry pass names the condition that stops the archive pass";; *) ko "a dry pass ran the archive pass or said nothing: '$dry'";; esac
 # A write the carrier refused is named on the pass's stream and ends the pass non-zero, never swallowed.
 printf '#!/bin/bash\necho "no Status option $3" >&2; exit 1\n' > "$T/s/board.sh"; chmod +x "$T/s/board.sh"
 r=$(RECONCILE=apply python3 "$T/s/reconcile.py" 2>&1); rc=$?

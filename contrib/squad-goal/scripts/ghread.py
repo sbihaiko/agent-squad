@@ -339,7 +339,7 @@ _PULLS_QUERY = """query($owner: String!, $repo: String!) {
 # What one issue of a fact carries. `comments(last: ...)` is how the TDD RED comment of a fork-only fix is found without a
 # read of the issue's comments, which was one request per candidate (#45).
 _COMMENTS = 50
-_ISSUE_FIELDS = f"number title body state stateReason createdAt repository {{ nameWithOwner }} labels(first: 100) {{ nodes {{ name }} }} blockedBy(first: 100) {{ pageInfo {{ hasNextPage }} nodes {{ number state repository {{ nameWithOwner }} }} }} parent {{ number }} subIssuesSummary {{ total completed }} subIssues(first: 100) {{ nodes {{ number }} }} comments(last: {_COMMENTS}) {{ nodes {{ body }} }}"
+_ISSUE_FIELDS = f"number title body state stateReason createdAt closedAt repository {{ nameWithOwner }} labels(first: 100) {{ nodes {{ name }} }} blockedBy(first: 100) {{ pageInfo {{ hasNextPage }} nodes {{ number state repository {{ nameWithOwner }} }} }} parent {{ number }} subIssuesSummary {{ total completed }} subIssues(first: 100) {{ nodes {{ number }} }} comments(last: {_COMMENTS}) {{ nodes {{ body }} }}"
 _ISSUES_QUERY = """query($owner: String!, $repo: String!) {
   rateLimit { cost remaining }
   repository(owner: $owner, name: $repo) {
@@ -491,6 +491,8 @@ def _issue(node: Any) -> dict[str, Any]:
         "title": node.get("title"),
         "body": node.get("body"),
         "created_at": node.get("createdAt"),
+        # The close time, on REST's name: the archive pass ages a terminal card by it (#3147). An open issue carries null.
+        "closed_at": node.get("closedAt"),
         "state": state.lower() if isinstance(state, str) else None,
         # The close reason, on REST's name and spelling: a card's terminal column follows it (board_columns.terminal_column, #1932)
         "state_reason": node.get("stateReason").lower() if isinstance(node.get("stateReason"), str) else None,
