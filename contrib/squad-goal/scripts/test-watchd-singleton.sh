@@ -29,7 +29,7 @@ fake_squad "$T/skill"; reader=$(fake_reader "$repo")
 cp "$d/watchd.sh" "$S/watchd.sh"
 printf 'gh_aggregate() { echo "[]"; }\n' > "$S/ghcall.sh"   # offline: the start's loop-bug read answers "none"
 # The drain reads run liveness from squad/run_liveness.py under SG_CHECKOUT; with no active runs it answers idle (#2488).
-printf ': "${SG_STATE:=%s}"; SG_PROFILE=; SG_SQUAD=%s; SG_CHECKOUT=%s\n%s\nexport SG_STATE SG_PROFILE SG_SQUAD SG_CHECKOUT\n' "$T/default" "$T/skill" "$repo" "$reader" > "$S/env.sh"
+printf ': "${SG_STATE:=%s}"; SG_PROFILE=; SG_SQUAD=%s; : "${SG_CHECKOUT:=%s}"\n%s\nexport SG_STATE SG_PROFILE SG_SQUAD SG_CHECKOUT\n' "$T/default" "$T/skill" "$repo" "$reader" > "$S/env.sh"
 printf '#!/bin/bash\necho "watch" >> "$SG_STATE/lanes.log"\nmkdir -p "$SG_STATE/locks/watch"; echo $$ > "$SG_STATE/locks/watch/pid"\nwhile :; do sleep 0.5; done\n' > "$S/watch.sh"
 printf '#!/bin/bash\necho "fast" >> "$SG_STATE/lanes.log"\necho $$ > "$SG_STATE/fastloop.pid"\nwhile :; do sleep 0.5; done\n' > "$S/fastloop.sh"
 printf '#!/bin/bash\necho "cq" >> "$SG_STATE/lanes.log"\necho $$ > "$SG_STATE/cqflush.pid"\nwhile :; do sleep 0.5; done\n' > "$S/cqflush.sh"
@@ -100,8 +100,9 @@ rm -rf "$st/watchd.lock"
 { kill -0 "$live" 2>/dev/null && [ ! -e "$st/watchd.lock" ]; } && ok "the driver is alive and holds no slot before the stop" || ko "the driver is not alive and slotless before the stop"
 for l in locks/watch/pid fastloop.pid cqflush.pid; do [ -n "$(lane_pid "$st" "$l")" ] && kill -0 "$(lane_pid "$st" "$l")" 2>/dev/null && : || ko "the lane $l is not live before the stop"; done
 b4=$(lanes "$st")
-st2=$T/st5; mkdir -p "$st2"
-SG_STATE=$st2 drive "$S/watchd.sh" || ko "the driver of the second state directory did not start"
+# The other loop works another checkout: one checkout holds one loop, whatever its state directory (#3137).
+st2=$T/st5; mkdir -p "$st2" "$T/other"; ln -s "$repo/squad" "$T/other/squad"
+SG_STATE=$st2 SG_CHECKOUT=$T/other drive "$S/watchd.sh" || ko "the driver of the second state directory did not start"
 other=$DRV
 out=$(SG_STATE=$st bash "$S/watchd.sh" stop 2>&1); rc=$?
 [ "$rc" = 0 ] && ok "the stop succeeds with a driver outside the slot" || ko "the stop failed: rc=$rc $out"
@@ -113,7 +114,7 @@ gone=1; for l in locks/watch/pid fastloop.pid cqflush.pid; do p=$(lane_pid "$st"
 sleep 3
 c=$(lanes "$st")
 { [ "$c" = "$b4" ] && [ ! -e "$st/watchd.lock" ]; } && ok "nothing relaunches the stopped loop" || ko "the stopped loop relaunched ($c lane starts, was $b4)"
-SG_STATE=$st2 bash "$S/watchd.sh" stop >/dev/null 2>&1
+SG_STATE=$st2 SG_CHECKOUT=$T/other bash "$S/watchd.sh" stop >/dev/null 2>&1
 
 # 5. A driver whose script file is gone ends within 10 s with the refusal line (#1587 debt c).
 cp -R "$T/skill" "$T/copy"
