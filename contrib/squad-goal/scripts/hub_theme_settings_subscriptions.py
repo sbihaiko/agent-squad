@@ -85,14 +85,17 @@ try: quota = json.loads(QUOTA.read_text())
 except Exception: quota = {}
 def q_claude():
     """`claude -p` streams a rate_limit_event with the five-hour and seven-day utilisation of the subscription (one tiny haiku call, no session kept). --strict-mcp-config: the probe reads a rate limit and needs no MCP server; without it the machine's server set loads into the call and pays tens of thousands of input tokens of tool schemas before the one word it reads."""
-    out = subprocess.run(["claude", "-p", "ok", "--strict-mcp-config", "--model", "haiku", "--output-format", "stream-json", "--verbose", "--max-turns", "1", "--no-session-persistence"],
-                         capture_output=True, text=True, timeout=180, cwd=tempfile.gettempdir()).stdout
-    w = None
-    for l in out.splitlines():
+    pr = subprocess.run(["claude", "-p", "ok", "--strict-mcp-config", "--model", "haiku", "--output-format", "stream-json", "--verbose", "--max-turns", "1", "--no-session-persistence"],
+                        capture_output=True, text=True, timeout=180, cwd=tempfile.gettempdir())
+    w = subtype = None
+    for l in pr.stdout.splitlines():
         try: e = json.loads(l)
         except Exception: continue
         if e.get("type") == "rate_limit_event": w = (e.get("rate_limit_info") or {}).get("unifiedWindows") or w
-    if not w: return None
+        if e.get("type") == "result": subtype = e.get("subtype") or subtype
+    if not w:   # a broken probe and an idle account read the same without a reason (#3139): keep the last reading and name why
+        first = next((x.strip() for x in (pr.stderr or "").splitlines() if x.strip()), "none")
+        return {"keep": True, "err": f"claude -p read no rate_limit_event: exit {pr.returncode}, result {subtype or 'none'}, stderr {first}"}
     names = {"seven_day": "weekly", "five_hour": "5 h"}
     return {"windows": sorted(({"label": names.get(k, k.replace("_", " ")), "pct": round(v["utilization"] * 100, 1), "resets": v.get("resetsAt")} for k, v in w.items()), key=lambda x: x["label"] != "weekly")}
 def q_codex():
