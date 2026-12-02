@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -57,3 +58,70 @@ def test_an_unauthenticated_agy_reads_as_no_quota(hub, monkeypatch):
     agy.chmod(0o755)
     monkeypatch.setenv("PATH", f"{d}:{os.environ['PATH']}")
     assert hub.q_agy() is None
+
+
+LOGIN_PROMPT = ("Authentication required. Please visit the URL to log in:\n"
+                "  https://accounts.google.com/o/oauth2/auth?client_id=x\n\n"
+                "Waiting for authentication (timeout 60s)...\n"
+                "Or, paste the authorization code here and press Enter:\n")
+
+
+@pytest.mark.parametrize("stream", ["output", "stderr"])
+def test_an_expired_agy_login_names_the_login_not_a_timeout(hub, monkeypatch, stream):
+    """The expired login: agy asks for an interactive login and waits past the probe's deadline. The Usage row must
+    say the login expired and name the command that logs in again, never a bare timeout (#3138). The prompt rides
+    stdout in the report and stderr in a live probe, so the probe reads both."""
+    def fake_run(*a, **k):
+        raise subprocess.TimeoutExpired(a[0], 20, **{stream: LOGIN_PROMPT})
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(hub, "quota", {})
+    hub.quota_store("gemini", hub.q_agy)
+    err = hub.quota_row("gemini")["err"]
+    assert "login expired" in err.lower()
+    assert "agy" in err and "log in" in err.lower()
+    assert "timed out" not in err.lower()
+
+
+def test_a_timeout_with_no_login_prompt_still_reads_as_a_timeout(hub, monkeypatch):
+    """A probe that never asked for a login keeps its timeout reason, so the new login branch never hides a hang."""
+    def fake_run(*a, **k):
+        raise subprocess.TimeoutExpired(a[0], 20, output="", stderr="")
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(hub, "quota", {})
+    hub.quota_store("gemini", hub.q_agy)
+    assert "timed out" in hub.quota_row("gemini")["err"].lower()
+
+
+CLAUDE_NO_WINDOW = '{"type":"result","subtype":"error_during_execution","is_error":true}\n'
+
+
+def _broken_claude(*a, **k):
+    return subprocess.CompletedProcess(a[0], 1, stdout=CLAUDE_NO_WINDOW,
+                                       stderr="API Error: 401 authentication_error\nsecond line\n")
+
+
+def test_a_claude_probe_with_no_rate_limit_event_records_why_the_row_is_stale(hub, monkeypatch):
+    """A `claude -p` stream with no rate_limit_event used to read as None, and quota_store kept the old reading with
+    no reason: a broken probe and an idle account read the same. The probe records its exit code, the result subtype
+    and the first stderr line, and the Usage row shows them next to the age of the last reading (#3139)."""
+    monkeypatch.setattr(subprocess, "run", _broken_claude)
+    monkeypatch.setattr(hub, "quota", {"claude": {"windows": [{"label": "weekly", "pct": 88.0, "resets": None}],
+                                                  "asof": time.time() - 95 * 3600}})
+    hub.quota_store("claude", hub.q_claude)
+    row = hub.quota_row("claude")
+    err = row["err"]
+    assert row["unavailable"] is True
+    assert "no reading: the last one is 95 h old" in err   # the age of the last reading stays
+    assert "exit 1" in err                                  # and the reason rides beside it
+    assert "error_during_execution" in err
+    assert "401 authentication_error" in err
+    assert "second line" not in err                         # the first stderr line only
+
+
+def test_a_broken_claude_probe_names_its_reason_with_no_prior_reading(hub, monkeypatch):
+    """With no reading to keep, the row still names why the probe answered nothing, never a blank row."""
+    monkeypatch.setattr(subprocess, "run", _broken_claude)
+    monkeypatch.setattr(hub, "quota", {})
+    hub.quota_store("claude", hub.q_claude)
+    err = hub.quota_row("claude")["err"]
+    assert "exit 1" in err and "error_during_execution" in err and "401 authentication_error" in err
