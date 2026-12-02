@@ -28,6 +28,16 @@ lane_drivers() { local f p q; for f in "$SG_STATE/locks/watch/pid" "$SG_STATE/fa
   q=$($SG_PS -o ppid= -p "$p" 2>/dev/null | tr -d ' '); [ -n "$q" ] || continue
   is_watchd "$q" && printf '%s\n' "$q"; done; }
 drivers() { local f p; { for f in "$RU"/*; do [ -e "$f" ] || continue; p=${f##*/}; if is_watchd "$p"; then printf '%s\n' "$p"; else rm -f "$f"; fi; done; lane_drivers; } | LC_ALL=C sort -u; }
+# One loop per checkout (#3137): the slot above is per state directory, so a start under another SG_STATE for the same
+# checkout ran a second loop, and each loop's wtclean deleted the other's worktrees. A `run` also claims the checkout in a
+# directory keyed by its real path, outside every state directory; the claim holds its pid and its state directory.
+ck_dir() { [ -n "${SG_CHECKOUT:-}" ] || return 1; local r; r=$(cd "$SG_CHECKOUT" 2>/dev/null && pwd -P) || return 1
+  printf '%s/%s\n' "${SG_CHECKOUT_LOCKS:-$HOME/.cache/squad-goal/checkout-locks}" "$(printf '%s' "$r" | shasum | cut -c1-16)"; }
+# The state directory of a live loop of another state directory that holds this checkout, if one does.
+ck_other() { local c h s; c=$(ck_dir) || return 1; h=$(cat "$c/pid" 2>/dev/null); s=$(cat "$c/state" 2>/dev/null)
+  [ -n "$h" ] && [ "$h" != "$$" ] && is_watchd "$h" || return 1
+  [ "$(cd "$s" 2>/dev/null && pwd -P)" = "$(cd "$SG_STATE" 2>/dev/null && pwd -P)" ] && return 1
+  printf '%s\n' "$s"; }
 # A driver is one `run` under a live `watchd.sh supervise` (#1587): `start` launches `supervise`, and `supervise` launches
 # `run`, so a legitimate driver has that parent.
 is_supervise() { $SG_PS -p "$1" -ww -o command= 2>/dev/null | grep -qE '(^|[ /])watchd\.sh supervise$'; }
@@ -176,6 +186,7 @@ case "${1:-status}" in
       [ "$mode" = --if-bug-drain ] && [ ! -e "$BD" ] && { echo "watchd start refused: the loop is not drained for a loop-bug" >&2; exit 1; }
       return 0; }
     not_owner
+    o=$(ck_other) && { printf 'watchd start refused: the loop of state directory %s holds checkout %s (#3137)\n' "$o" "$SG_CHECKOUT" >&2; exit 1; }
     # #1587: a driver that does not hold the slot is never a second loop this start may sit beside: it refuses, and
     # names the drivers, before it spawns a supervisor.
     ds=$(drivers); h=$(cat "$SG_STATE/watchd.lock/pid" 2>/dev/null); [ -n "$h" ] && is_watchd "$h" || h=
@@ -238,6 +249,13 @@ case "${1:-status}" in
       [ "$(cat "$P" 2>/dev/null)" = "$$" ] && rm -f "$P"
       exit 0
     fi
+    # #3137: the checkout claim, taken as the slot is: a claim whose pid is not a live run is stale and is taken over.
+    CK=$(ck_dir) && { mkdir -p "${CK%/*}"; if ! mkdir "$CK" 2>/dev/null; then
+      if o=$(ck_other); then printf 'WATCHD run %s refused: the loop of state directory %s holds checkout %s\n' "$$" "$o" "$SG_CHECKOUT" >> "$L"
+        [ "$(cat "$LK/pid" 2>/dev/null)" = "$$" ] && rm -rf "$LK"; [ "$(cat "$P" 2>/dev/null)" = "$$" ] && rm -f "$P"; exit 0; fi
+      rm -rf "$CK"; mkdir "$CK" 2>/dev/null || { printf 'WATCHD run %s refused: the checkout was claimed again\n' "$$" >> "$L"
+        [ "$(cat "$LK/pid" 2>/dev/null)" = "$$" ] && rm -rf "$LK"; [ "$(cat "$P" 2>/dev/null)" = "$$" ] && rm -f "$P"; exit 0; }
+    fi; printf '%s\n' "$SG_STATE" > "$CK/state"; printf '%s\n' "$$" > "$CK/pid"; }
     mkdir -p "$RU" && printf '%s\n' "$$" > "$RU/$$"
     # #1673: an idempotent label write, never a refusal of the run. It runs once the driver holds the slot and has written its
     # run record, and a failure is a warning on stderr as a refused start's is, as well as in watch.log (#1696).
@@ -251,6 +269,7 @@ case "${1:-status}" in
     shutdown() { trap '' TERM INT; kill -TERM -- "-$$" 2>/dev/null
       [ "$(cat "$P" 2>/dev/null)" = "$$" ] && rm -f "$P" "$SG_STATE/fastloop.pid"
       [ "$(cat "$LK/pid" 2>/dev/null)" = "$$" ] && rm -rf "$LK"
+      [ -n "${CK:-}" ] && [ "$(cat "$CK/pid" 2>/dev/null)" = "$$" ] && rm -rf "$CK"
       rm -f "$RU/$$"; exit 0; }
     trap shutdown TERM INT
     # #1587: a driver whose script file is gone can never restart its lanes, so a deleted test copy must not sleep for

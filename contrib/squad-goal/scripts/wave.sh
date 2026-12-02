@@ -2655,8 +2655,8 @@ land_batch() {
 # salvage <run> <issue>: push the head of the child that worked <issue> to fix/<issue>-salvage-<run>, a work branch, so the wave's
 # age cap sends the issue back to the queue only after its commits reach a remote branch (#2030, #2231). The branch is the one a
 # finished run with no wave already pushes (childcc.py): branchreview reviews it and branchland lands it, and the frontier skips the
-# issue while it is open (workbranches.sh). stdout is the branch name, or nothing when
-# the record names no child of that issue, the child's worktree is gone, or the child stands on the base. A push it cannot
+# issue while it is open (workbranches.sh). stdout is the branch name, or nothing when the record names no child of that
+# issue, the child's worktree is gone and no salvage ref holds it (salvage_ref), or the child stands on the base. A push it cannot
 # make names its reason on stderr and prints nothing on stdout, so the caller adds no branch to its comment and the requeue
 # goes on: a saved branch is a help, never a condition of the requeue.
 # (#2310) A commit the base already holds by patch is no work of the child's own: `git cherry` marks it `-`, and a head with no
@@ -2688,7 +2688,7 @@ PY
 )
   [ -n "${child:-}" ] || return 0
   wt="$rd/ws/${ws:-target}-$child"
-  [ -d "$wt" ] || { echo "salvage: the worktree of $child is not there: $wt" >&2; return 0; }
+  [ -d "$wt" ] || { salvage_ref "$run" "$n" "$child" "$wt"; return 0; }
   head=$($G -C "$wt" rev-parse -q --verify HEAD 2>/dev/null) || return 0
   $G -C "$wt" rev-parse -q --verify "origin/$base" >/dev/null 2>&1 || return 0
   ahead=$($G -C "$wt" cherry "origin/$base" "$head" 2>/dev/null) || return 0   # a read that fails proves nothing
@@ -2698,6 +2698,44 @@ PY
   $G -C "$wt" push -q origin "HEAD:refs/heads/$br" >/dev/null 2>"$err" || { echo "salvage: the push of ${head:0:9} to $br failed: $(tail -1 "$err" 2>/dev/null)" >&2; return 0; }
   # (#2571) The provenance marker names the pushed head: branchland.sh gives a rebase round to a marked branch, never to a name.
   mkdir -p "$SG_STATE/auto" && printf '%s\n' "$head" > "$SG_STATE/auto/salvaged-$(printf '%s' "$br" | tr / _)"
+  SALVAGE_BR=$br; printf '%s\n' "$br"
+}
+
+# salvage_ref <run> <issue> <child> <tree> (#3137): the child's tree is gone. wtclean.sh removes a clean tree whose commits no
+# remote branch holds, keeps its head at refs/salvage/wt/<tree path under the checkout, / as _> and deletes its branch, so the
+# work is in the checkout's ref only. The ref's head goes to fix/<issue>-salvage-<run> as a tree's head does, with the same
+# by-patch check, and one alerts.log line names the sha, its review verdict and the branch. A remote branch of that name that
+# does not hold the sha is a hand rescue: nothing is pushed over it, and the alert names both. The run's record is never written.
+salvage_ref() {
+  local run=$1 n=$2 child=$3 wt=$4 co cor c rel ref="" sha br have err rv="no approval read" f k mk
+  co=${SG_CHECKOUT:-.}; cor=$(cd "$co" 2>/dev/null && pwd -P) || cor=$co
+  for c in "$wt" "$(cd "${wt%/ws/*}" 2>/dev/null && pwd -P)/ws/${wt##*/ws/}"; do
+    for rel in "${c#"$co"/}" "${c#"$cor"/}" "${c#/}"; do
+      [ "$rel" = "$c" ] && continue
+      ref="refs/salvage/wt/$(printf '%s' "$rel" | tr '/' '_')"
+      sha=$($G -C "$co" rev-parse -q --verify "$ref^{commit}" 2>/dev/null) && break 2; sha=""
+    done
+  done
+  [ -n "$sha" ] || { echo "salvage: the worktree of $child is not there and no salvage ref holds it: $wt" >&2; return 0; }
+  $G -C "$co" rev-parse -q --verify "origin/$base" >/dev/null 2>&1 || return 0
+  case "$($G -C "$co" cherry "origin/$base" "$sha" 2>/dev/null)" in *'+ '*) ;; *)
+    SALVAGE_WHY="its salvaged head carries no commit that is not on $base by patch"; echo "salvage: $SALVAGE_WHY" >&2; return 0;; esac
+  for f in "$SG_STATE"/review-*.sha; do [ "$(cat "$f" 2>/dev/null)" = "$sha" ] || continue
+    k=${f%.sha}; rv="review ${k##*/review-}: $(head -1 "$k.md" 2>/dev/null)"; break; done
+  br="fix/$n-salvage-$run"; err="$SG_STATE/salvage-$n.err"; mk="$SG_STATE/auto/salvaged-$(printf '%s' "$br" | tr / _)"
+  have=$($G ls-remote "$remote" "refs/heads/$br" 2>/dev/null | cut -f1)
+  if [ -n "$have" ]; then
+    [ "$have" = "$sha" ] && { SALVAGE_BR=$br; printf '%s\n' "$br"; return 0; }   # this salvage pushed it on an earlier pass
+    [ "$(cat "$mk.alert" 2>/dev/null)" = "$sha $have" ] && return 0   # said once per pair
+    mkdir -p "$SG_STATE/auto" && printf '%s %s\n' "$sha" "$have" > "$mk.alert"
+    printf '%s WAVE ALERT #%s: run %s child %s has no tree; its head %s (%s) is only at %s, and %s already exists on the remote at %s, so nothing is pushed over it; a person compares them\n' \
+      "$(date '+%F %T')" "$n" "$run" "$child" "${sha:0:9}" "$rv" "$ref" "$br" "${have:0:9}" >> "$SG_STATE/alerts.log"
+    return 0
+  fi
+  $G -C "$co" push -q "$remote" "$sha:refs/heads/$br" >/dev/null 2>"$err" || { echo "salvage: the push of ${sha:0:9} from $ref to $br failed: $(tail -1 "$err" 2>/dev/null)" >&2; return 0; }
+  mkdir -p "$SG_STATE/auto" && printf '%s\n' "$sha" > "$mk"
+  printf '%s WAVE ALERT #%s: run %s child %s has no tree; its head %s (%s) was only at %s, and is now pushed to %s for a review and a landing\n' \
+    "$(date '+%F %T')" "$n" "$run" "$child" "${sha:0:9}" "$rv" "$ref" "$br" >> "$SG_STATE/alerts.log"
   SALVAGE_BR=$br; printf '%s\n' "$br"
 }
 
