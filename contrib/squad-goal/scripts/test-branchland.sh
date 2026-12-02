@@ -738,4 +738,12 @@ r=$(SG_BASE=nope CHECKS="$GREEN" bl)
 [ "$($O rev-parse main)" = "$before" ] && [ -z "$($O rev-parse -q --verify refs/heads/nope 2>/dev/null)" ] && ok "3128 a base the remote does not hold lands nothing and creates nothing" || ko "3128 a missing base moved the remote: '$r'"
 case "$r" in *"base branch nope"*) ok "3128 the refusal names the missing base";; *) ko "3128 the refusal names no base: '$r'";; esac
 
+# (#3146) An idle profile: a remote with no work branch sends no GitHub read, so the pass spends no GraphQL point. env.sh names
+# the remote, so this case points it at a bare clone of the base with no work branch, then puts it back.
+$G clone -q --bare "$T/co" "$T/idle.git" 2>/dev/null; cp "$T/s/env.sh" "$T/s/env.keep"
+sed 's#/origin.git#/idle.git#' "$T/s/env.keep" > "$T/s/env.sh"
+: > "$T/gh.log"; r=$(bl); mv "$T/s/env.keep" "$T/s/env.sh"
+[ ! -s "$T/gh.log" ] && ok "3146 an idle remote spends no GitHub read" || ko "3146 an idle remote read: $(cat "$T/gh.log")"
+case "$r" in *BRANCHLAND*) ko "3146 an idle pass printed: '$r'";; *) ok "3146 an idle pass lands nothing";; esac
+
 rm -rf "$T"; exit $fail

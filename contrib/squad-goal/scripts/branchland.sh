@@ -250,8 +250,6 @@ redfix() { local br=$1 sha=$2 line=$3 b ref full tip
 
 # The work branches (workbranches.sh). Only a branch whose issue is open lands (#367): the remote keeps many old work branches whose
 # issue closed under a pull request or was dropped, and one of those would land its old commits in dev again.
-# A `loop-bug:landing` issue names a defect in the landing path: no branch lands while it is open (#641, ADR-0146 decision 3).
-gh_land_stop && exit 0
 listed=$(date +%s)   # (#2571) before the list read: a marker written at or after it may name a branch pushed after the read
 sg_work_branches "$remote" || { echo "BRANCHLAND: $wb_err"; exit 0; }
 # (#2571) A salvage branch that ends with no landing (deleted by hand, or its issue landed through another branch) leaves its
@@ -264,6 +262,11 @@ for m in "$A"/salvaged-*; do [ -e "$m" ] || continue; k=${m##*/salvaged-}
   [ "$(if stat --version >/dev/null 2>&1; then stat -c %Y "$m"; else stat -f %m "$m"; fi 2>/dev/null || echo "$listed")" -lt "$listed" ] || continue
   rm -f "$m" "$A/kept-$k" "$A"/branchland-salvagestop-"$k"-* "$A"/branchland-salvagestopfail-"$k"-*; echo "BRANCHLAND SWEEP $k: the salvage branch is gone, so its markers go"
 done
+
+# A `loop-bug:landing` issue names a defect in the landing path: no branch lands while it is open (#641, ADR-0146 decision 3).
+# The stop reads the open-issue list through the aggregate door, which is one GraphQL query, so it is read only when a listed
+# work branch could land and it could hold that landing (#3146).
+if [ -n "$wb_list" ]; then gh_land_stop && exit 0; fi
 
 # base_refs: the issues a commit the base carries names with a `Refs #N` line (#2184), each named once, as " 7 9 ". A close
 # proves a delivery the way wave.sh's landing reads one: the base must hold a commit whose message names the issue. The base is

@@ -2,7 +2,8 @@
 # The work branches a branch pass acts on (branchland.sh, branchreviewpass.sh): one `<sha> <branch> <issue>` line per branch in
 # $wb_list. A work branch is `fix/<n>-…` or `gui/<n>-…` on the remote and names issue <n>. A branch whose issue is not open is old
 # work (#367): it is not listed. The branch list is `git ls-remote` (no API read); the open-issue list is one read through
-# ghcall.sh (gh_api). A read that fails returns 1 with the reason in $wb_err. $wb_issues keeps the open-issue list (REST shape,
+# ghcall.sh (gh_api), and it happens only when at least one head is `fix/<n>` or `gui/<n>`, because that list is one GraphQL
+# query and an idle profile has nothing to keep (#3146). A read that fails returns 1 with the reason in $wb_err. $wb_issues keeps the open-issue list (REST shape,
 # with labels[].name). $wb_heads keeps every branch name the remote listed, one per line, whatever its issue (#2571).
 # A dropped connect is transient and lives outside this repository, so the branch list read is tried again inside the same pass:
 # at most SG_BRANCH_LIST_TRIES reads (default 3), SG_BRANCH_LIST_PAUSE seconds apart (default 1). Only a dropped connect is
@@ -26,6 +27,9 @@ sg_work_branches() { local remote=$1 heads oi openiss sha ref br i gitb=${SG_GIT
   done
   [ -n "$got" ] || { wb_err="the remote branch list is not readable: $(printf '%s' "$heads" | tail -1)"; return 1; }
   wb_heads=$(printf '%s\n' "$heads" | awk '{print $2}' | sed -n 's#^refs/heads/##p')
+  # (#3146) The open-issue list is one GraphQL read. With no head that names an issue there is nothing to keep, so the read is
+  # skipped and an idle profile spends no point on this pass. The list is `git ls-remote`, which costs no API point.
+  printf '%s\n' "$wb_heads" | /usr/bin/grep -qE '^(fix|gui)/[0-9]+' || return 0
   oi=$(gh_api "repos/$SG_REPO/issues?state=open") || { wb_err="the open-issue list is not readable: $oi"; return 1; }
   openiss=" $(printf '%s' "$oi" | jq -r '.[].number' 2>/dev/null | tr '\n' ' ') "; wb_issues=$oi
   while read -r sha ref; do

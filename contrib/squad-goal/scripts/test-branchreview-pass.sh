@@ -220,4 +220,9 @@ push gui/7-x; r=$(SG_BASE=main rp)
 push gui/7-x; : > "$T/review.log"; r=$(SG_BASE=nope rp)
 [ ! -s "$T/review.log" ] && ok "3128 a missing review base reviews nothing" || ko "3128 a review ran against a missing base: '$(cat "$T/review.log")'"
 case "$r" in *"base branch nope"*) ok "3128 the refusal names the missing base";; *) ko "3128 the refusal names no base: '$r'";; esac
+# (#3146) An idle profile: a remote with no work branch sends no GitHub read, so the pass spends no GraphQL point.
+$G clone -q --bare "$T/co" "$T/idle.git" 2>/dev/null
+: > "$T/gh.log"; r=$(SG_LAND_REMOTE=$T/idle.git rp)
+[ ! -s "$T/gh.log" ] && ok "3146 an idle remote spends no GitHub read" || ko "3146 an idle remote read: $(cat "$T/gh.log")"
+case "$r" in *BRANCHREVIEW\ *) ko "3146 an idle pass reviewed: '$r'";; *) ok "3146 an idle pass reviews nothing";; esac
 exit $fail

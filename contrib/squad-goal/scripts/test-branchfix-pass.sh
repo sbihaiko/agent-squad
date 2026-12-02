@@ -394,4 +394,9 @@ chmod +x "$T/bin/lsfail"; : > "$T/launch.log"; wround 62 origin/wave/run-unread;
 r=$(OPEN="62" SG_GIT="$T/bin/lsfail" fp)
 [ "$(head -1 "$T/st/auto/kept-fix_62-wave-r1")" = origin/wave/run-unread ] && [ "$(cat "$T/st/review-fix_62-wave-r1.md")" = "$w0" ] \
   && ok "2877 a failing ls-remote changes neither the marker nor the review" || ko "2877 a failing ls-remote changed a file: '$(head -1 "$T/st/auto/kept-fix_62-wave-r1")' '$r'"
+# (#3146) An idle profile: a remote with no work branch sends no GitHub read, so the pass spends no GraphQL point.
+$G clone -q --bare "$T/co" "$T/idle.git" 2>/dev/null
+: > "$T/gh.log"; r=$(SG_LAND_REMOTE=$T/idle.git fp)
+[ ! -s "$T/gh.log" ] && ok "3146 an idle remote spends no GitHub read" || ko "3146 an idle remote read: $(cat "$T/gh.log")"
+case "$r" in *"fix round"*) ko "3146 an idle pass dispatched: '$r'";; *) ok "3146 an idle pass dispatches nothing";; esac
 exit $fail
