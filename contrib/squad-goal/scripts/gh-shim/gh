@@ -1,0 +1,4 @@
+#!/bin/sh
+# The `gh` a session finds first (#3145): one line in the profile's api.log, then the real gh, unchanged.
+# It is a program and not a shell function because a child runs its own shell: nothing a profile exports survives it.
+exec python3 "$(cd "$(dirname "$0")" && pwd)/../ghshim.py" "$@"

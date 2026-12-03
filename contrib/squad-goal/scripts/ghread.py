@@ -272,6 +272,15 @@ def headers_of(body: str) -> dict[str, str]:
     return _split_headers(body)[1]
 
 
+def _header_points(headers: dict[str, str], name: str) -> int | None:
+    """The points one response header carries, or None when the header is absent or is not a whole number.
+
+    GitHub answers a rate-limit refusal with the reading in its headers even when the body carries no `rateLimit`
+    field, so a refused call whose points went unknown is a call the log cannot answer for (#3145)."""
+    value = headers.get(name, "").strip()
+    return int(value) if value.isdigit() else None
+
+
 def _decode(body: str) -> tuple[Any, bool]:
     """The parsed body and whether it parsed. An empty body is an answer too: GitHub answered with nothing."""
     if not body.strip():
@@ -762,9 +771,28 @@ def read(route: str, transport: TransportFn | None = None) -> Read:
         shaped = _issue(value)
         cost, remaining = rate_limit(value)
         return Read(kind=ANSWER, answer=shaped, body=json.dumps(shaped), cost=cost, remaining=remaining)
-    cost, remaining = rate_limit(value) if kind == ANSWER else (None, None)
+    cost, remaining = (rate_limit(value) if kind == ANSWER
+                       else (None, _header_points(headers, "x-ratelimit-remaining")))
     return Read(kind=kind, answer=value, body=raw, message=message, request_id=request_id, detail=detail,
                 cost=cost, remaining=remaining)
+
+
+def rest_read(route: str, transport: TransportFn | None = None, timeout: float | None = None,
+              pass_name: str | None = None) -> Read:
+    """One REST read through the same contract, with one call-log line for it (#3145): the caller a long-lived process
+    makes for itself, where `read` alone would spend with no line and leave the hour unattributed.
+
+    `read` is the outcome's one place and `main` logs for the CLI; a process that reads on its own, such as the hub,
+    comes through here instead, so the log answers for every caller the same way."""
+    try:
+        res = (transport or (lambda r: gh_transport(r, timeout)))(route)
+    except (OSError, subprocess.TimeoutExpired):
+        log_call(None, route, MISS, FAILED, transport="REST", pass_name=pass_name)
+        raise
+    out = read(route, lambda _route: res)
+    log_call(None, route, MISS, out.kind, transport="REST", pass_name=pass_name,
+             cost=out.cost, remaining=out.remaining)
+    return out
 
 
 def graphql_argv(query: str, variables: dict[str, Any] | None = None) -> list[str]:
@@ -828,7 +856,8 @@ def _graphql_outcome(res: Transport) -> Read:
             if errors:
                 request_id = headers.get("x-github-request-id") or (
                     _REQUEST_ID_IN_MESSAGE.search("; ".join(errors)) or [None, ""])[1]
-                return Read(kind=REFUSED, message="; ".join(errors), request_id=str(request_id))
+                return Read(kind=REFUSED, message="; ".join(errors), request_id=str(request_id),
+                            remaining=_header_points(headers, "x-ratelimit-remaining"))
             return Read(kind=FAILED, detail="the query answered no data")
         cost, remaining = rate_limit(value)
         return Read(kind=ANSWER, answer=value, body=json.dumps(value), partial=errors, cost=cost, remaining=remaining)
@@ -913,6 +942,7 @@ STATE_ENV = "SG_STATE"
 PASS_ENV = "SG_GH_PASS"
 LOG_FILE = "api.log"
 LOG_MAX_BYTES = 2_000_000  # one rotation: days of a healthy loop, and far more than any health window reads
+GRAPHQL_LIKE = ("GraphQL", "gh")   # `gh` is a session's own verb: gh reaches GraphQL for it and the shim cannot see which (#3145)
 UNATTRIBUTED = "unattributed"
 HIT, MISS, COOLING = "hit", "miss", "cooling"
 WRITE = "write"   # a call that changes GitHub: not a read, so never a snapshot miss, whatever its outcome (#1328)
@@ -1005,10 +1035,97 @@ def graphql_rate(state: Path | str | None = None, seconds: float = 300.0,
         return {}
     for line in text.splitlines():
         call = parse_call(line)
-        if call is None or call.transport != "GraphQL" or call.at < since:
+        if call is None or call.transport not in GRAPHQL_LIKE or call.at < since:
             continue
         counts[call.pass_name] = counts.get(call.pass_name, 0) + 1
     return {name: round(n * 60.0 / seconds, 1) for name, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))}
+
+
+@dataclass(frozen=True)
+class CallerCost:
+    """The points and the calls one caller spent over the window, and how many of its calls named no points."""
+
+    caller: str
+    points: int
+    calls: int
+    unpriced: int
+    per_min: float
+
+
+@dataclass(frozen=True)
+class ProfileCost:
+    """One profile's log over the window. The root log is `(no profile)`: the hub and a hand pass spend with none."""
+
+    name: str
+    callers: tuple[CallerCost, ...]
+
+    @property
+    def points(self) -> int:
+        return sum(c.points for c in self.callers)
+
+    @property
+    def calls(self) -> int:
+        return sum(c.calls for c in self.callers)
+
+
+PROFILES_ROOT = Path.home() / ".cache" / "squad-goal"   # the directory every profile's state lives under
+NO_PROFILE = "(no profile)"
+
+
+def cost_report(minutes: float = 60.0, root: Path | str | None = None,
+                clock: Callable[[], float] = time.time) -> list[ProfileCost]:
+    """The GraphQL points and calls of each caller, one entry per profile, the heaviest profile first (#3145).
+
+    The hourly budget is spent per identity, so one profile's log answers for one identity only: the hub, a run session
+    and a landing pass hold a budget each (ADR-0182). The reader therefore walks every profile's log under `root`, the
+    root log beside them, and never merges two profiles into one number.
+
+    A call whose line carries no points -- a refusal whose headers named none, a line written before the columns existed
+    -- counts as a call and as no points, and its `unpriced` count says so. A zero would read as a measured free call."""
+    base = Path(root) if root is not None else PROFILES_ROOT
+    since = clock() - minutes * 60.0
+    out: list[ProfileCost] = []
+    paths: list[tuple[str, Path]] = [(NO_PROFILE, base / LOG_FILE)]
+    try:
+        paths += [(d.name, d / LOG_FILE) for d in sorted(base.iterdir()) if d.is_dir()]
+    except OSError:
+        pass
+    for name, path in paths:
+        try:
+            text = path.read_text(errors="replace")
+        except OSError:
+            continue
+        points: dict[str, int] = {}
+        calls: dict[str, int] = {}
+        unpriced: dict[str, int] = {}
+        for line in text.splitlines():
+            call = parse_call(line)
+            if call is None or call.transport not in GRAPHQL_LIKE or call.at < since:
+                continue
+            calls[call.pass_name] = calls.get(call.pass_name, 0) + 1
+            if call.cost is None:
+                unpriced[call.pass_name] = unpriced.get(call.pass_name, 0) + 1
+            else:
+                points[call.pass_name] = points.get(call.pass_name, 0) + call.cost
+        if not calls:
+            continue
+        callers = tuple(
+            CallerCost(who, points.get(who, 0), n, unpriced.get(who, 0), round(n * 60.0 / minutes, 1))
+            for who, n in sorted(calls.items(), key=lambda kv: (-points.get(kv[0], 0), -kv[1], kv[0]))
+        )
+        out.append(ProfileCost(name, callers))
+    return sorted(out, key=lambda p: (-p.points, -p.calls, p.name))
+
+
+def cost_lines(report: list[ProfileCost]) -> list[str]:
+    """The report as one line per caller and one total per profile: what a person reads and a test asserts on."""
+    lines: list[str] = []
+    for profile in report:
+        for c in profile.callers:
+            unpriced = f" ({c.unpriced} with no reading)" if c.unpriced else ""
+            lines.append(f"{profile.name}  {c.caller}  {c.points} pts  {c.calls} calls  {c.per_min}/min{unpriced}")
+        lines.append(f"{profile.name}  (total)  {profile.points} pts  {profile.calls} calls")
+    return lines
 
 
 def log_call(
@@ -1052,6 +1169,31 @@ def main(argv: list[str]) -> int:
         out = fast_tier_verdict(args[1])
         log_call(None, route, MISS, FAILED if out.run_id is None and out.verdict == "unproven" else ANSWER)
         print(f"{out.verdict}\t{out.run_id if out.run_id is not None else '-'}")
+        return 0
+    if args and args[0] == "--costs":
+        # The points per caller over the window, every profile at once: `--root` names the directory they live under and
+        # `--minutes` the window. One command answers "who spent the hour" without a walk of the profiles by hand (#3145).
+        rest = args[1:]
+        root: str | None = None
+        minutes = 60.0
+        while rest:
+            if rest[0] == "--root" and len(rest) > 1:
+                root, rest = rest[1], rest[2:]
+            elif rest[0] == "--minutes" and len(rest) > 1:
+                try:
+                    minutes = float(rest[1])
+                except ValueError:
+                    sys.stderr.write(f"usage: {name} --costs [--root <dir>] [--minutes <n>]\n")
+                    return _USAGE
+                rest = rest[2:]
+            else:
+                sys.stderr.write(f"usage: {name} --costs [--root <dir>] [--minutes <n>]\n")
+                return _USAGE
+        lines = cost_lines(cost_report(minutes=minutes, root=root))
+        if not lines:
+            print("no GraphQL call in the window")
+            return 0
+        sys.stdout.write("\n".join(lines) + "\n")
         return 0
     if args and args[0] == "--log":
         # The points are optional: a door that holds no body, or whose body carried no `rateLimit`, logs no reading (#3043).
