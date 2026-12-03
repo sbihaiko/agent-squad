@@ -38,7 +38,7 @@ def _stub(tmp_path: Path, *, rc: int = 0, body: str = '{"number": 1}', remaining
     """A real `gh` stand-in: it prints the header block `--include` asks for, then the body, and exits `rc`."""
     p = tmp_path / "bin" / "gh"
     p.parent.mkdir(parents=True, exist_ok=True)
-    head = ("printf 'HTTP/2.0 200 OK\\r\\nx-ratelimit-remaining: %d\\r\\n\\r\\n'" % remaining)
+    head = f"printf 'HTTP/2.0 200 OK\\r\\nx-ratelimit-remaining: {remaining}\\r\\n\\r\\n'"
     p.write_text(
         "#!/bin/sh\n"
         f'[ "$2" = "--include" ] && {head}\n'
