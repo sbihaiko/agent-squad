@@ -3,8 +3,12 @@
 
 _issue_cache = {}
 def gh_json(path, timeout=30):
-    """One `gh api` read as JSON, or None when it returned nothing (the one seam the issue panel reads through)."""
-    return json.loads(subprocess.run(["gh", "api", path], capture_output=True, text=True, timeout=timeout).stdout or "null")
+    """One REST read as JSON, or None when it answered nothing: the issue panel's seam, through the door like every
+    other read, so the call is logged with the hub as its caller (#3145)."""
+    try:
+        r = ghread.rest_read(path, timeout=timeout, pass_name="hub")
+        return r.answer if r.is_answer else None
+    except (OSError, subprocess.TimeoutExpired, ValueError): return None
 
 def gh_graphql(query, timeout=30, **vars):
     """One GraphQL read as JSON, or None when it answered nothing (`-F` carries the typed variables, so `number` is an
