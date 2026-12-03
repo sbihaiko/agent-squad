@@ -414,3 +414,66 @@ def test_a_refusal_on_a_rest_route_names_the_core_pool_in_the_cooldown(tmp_path)
     throttle(tmp_path, clock).read("repos/o/r/labels", transport=stub(RATE_LIMITED, rc=1))
     cd = json.loads((tmp_path / "gh-cooldown.json").read_text())
     assert cd["pool"] == "core"
+
+
+# --- a GraphQL read takes the same governor as a REST one (#3144) ------------------------------------------------------
+# 2026-12-02: `gh api graphql` refused the whole account with "API rate limit already exceeded" while `gh api rate_limit`
+# showed 4,525 points left. The refusal is GitHub's secondary limit, not the hour's budget, and the hub read GraphQL
+# around the throttle: no cooldown, no backoff, and nothing said which limit it was.
+
+SECONDARY_MESSAGE = "API rate limit already exceeded for user ID 122891372."
+
+
+def _graphql_refusal(message: str) -> str:
+    """A GraphQL refusal as `gh api graphql` hands it over: an `errors` list with no `data`, and exit 1."""
+    return json.dumps({"errors": [{"message": message}]})
+
+
+def test_limit_kind_separates_the_secondary_limit_from_the_hourly_budget():
+    assert ghthrottle.limit_kind(RATE_LIMIT_MESSAGE) == "hourly", "the hour's budget spends to zero and says so"
+    assert ghthrottle.limit_kind(SECONDARY_MESSAGE) == "secondary", "4,525 points left and a refusal is the secondary limit"
+    assert ghthrottle.limit_kind("You have exceeded a secondary rate limit.") == "secondary"
+    assert ghthrottle.limit_kind("Resource not accessible by integration") == "", "a permission fault names no limit"
+
+
+def test_a_graphql_refusal_writes_the_cooldown_and_names_the_secondary_limit(tmp_path):
+    clock = Clock()
+    out = throttle(tmp_path, clock).graphql("query{}", transport=stub(_graphql_refusal(SECONDARY_MESSAGE), rc=1))
+    assert out.is_refused
+    cd = json.loads((tmp_path / "gh-cooldown.json").read_text())
+    assert cd["pool"] == "graphql" and cd["kind"] == "secondary", "a GraphQL refusal names its pool and its limit"
+
+
+def test_a_held_cooldown_answers_a_graphql_read_with_no_request_and_says_when_it_retries(tmp_path):
+    clock = Clock()
+    th = throttle(tmp_path, clock)
+    th.graphql("query{}", transport=stub(_graphql_refusal(SECONDARY_MESSAGE), rc=1))
+    after = stub("{}")
+    out = th.graphql("query{}", transport=after)
+    assert after.seen == [], "a cooldown holds the read before any request"
+    assert out.is_refused and "cooling down" in out.detail and "secondary" in out.detail, (
+        f"the read says which limit holds it and that it retries: {out.detail!r}"
+    )
+
+
+def test_a_secondary_refusal_holds_for_minutes_and_a_spent_hour_for_the_long_cooldown(tmp_path, monkeypatch):
+    """The two limits wait differently: a burst is over in a couple of minutes, and the hour's budget is spent until the
+    window rolls. A single 900 s hold over a secondary limit stops the loop for a refusal that has already ended."""
+    monkeypatch.delenv("SG_GH_SECONDARY_COOLDOWN", raising=False)
+    clock = Clock()
+    throttle(tmp_path / "secondary", clock).graphql("query{}", transport=stub(_graphql_refusal(SECONDARY_MESSAGE), rc=1))
+    secondary = json.loads((tmp_path / "secondary" / "gh-cooldown.json").read_text())
+    throttle(tmp_path / "hourly", clock).read(OPEN_PULLS, transport=stub(RATE_LIMITED, rc=1))
+    hourly = json.loads((tmp_path / "hourly" / "gh-cooldown.json").read_text())
+    assert secondary["base"] == ghthrottle.DEFAULT_SECONDARY_COOLDOWN < hourly["base"] == ghthrottle.DEFAULT_COOLDOWN
+
+
+def test_graphql_rate_names_each_reader_per_minute_over_the_window(tmp_path):
+    """#3144: the hub shows which reader spends the GraphQL budget. One pass can empty an hour while every other looks idle."""
+    now = 1_800_000_000.0
+    with (tmp_path / "api.log").open("a") as f:
+        for offset, pas in ((0, "hub"), (10, "hub"), (20, "frontier"), (400, "landing")):
+            f.write(ghread.call_line(ghread.Call(now - offset, "GraphQL", "graphql", "miss", "answer", pas, 3, 4000)) + "\n")
+    rate = ghread.graphql_rate(tmp_path, seconds=300, clock=lambda: now)
+    assert rate["hub"] == 0.4 and rate["frontier"] == 0.2, f"two calls in five minutes is 0.4 a minute: {rate}"
+    assert "landing" not in rate, "a call older than the window is out of it"

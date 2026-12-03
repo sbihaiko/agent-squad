@@ -594,20 +594,16 @@ def open_relations(until=None):
     nodes, after = [], None
     for _ in range(RELATIONS_MAX_PAGES):
         _check_deadline(until)
-        argv = ["gh", "api", "graphql", "-f", "query=" + OPEN_RELATIONS_QUERY % (own, name, RELATIONS_PAGE)]
-        if after: argv += ["-f", "cursor=" + after]
-        r = subprocess.run(argv, capture_output=True, text=True, timeout=60)   # a timeout raises, and the pass keeps the rows it had
-        # #3044: `gh` prints a refusal (`{"message": "API rate limit already exceeded…"}`) on stdout and exits 1. That
-        # body has no `issues`, and an empty `{}` read as the last page made the read "complete" with no node, so every
-        # card lost its spec parent. A refused call, an answer with `errors` (a partial page whose nodes are not
-        # trusted), one with no `issues`, and one whose `pageInfo` says no last page are all an incomplete read.
-        if r.returncode != 0: return nodes, False
-        try:
-            answer = json.loads(r.stdout) or {}
-            page = ((answer.get("data") or {}).get("repository") or {}).get("issues")
-        except (TypeError, ValueError, AttributeError):
-            return nodes, False
-        if answer.get("errors") or not isinstance(page, dict): return nodes, False
+        # The same governor as every other read (#3144): a refusal writes the shared cooldown and names its limit.
+        out = _throttle().graphql(OPEN_RELATIONS_QUERY % (own, name, RELATIONS_PAGE),
+                                  {"cursor": after} if after else None, timeout=60, pass_name="board-relations")
+        # #3044: a refused call, an answer with `errors` (a partial page whose nodes are not trusted), one with no
+        # `issues`, and one whose `pageInfo` says no last page are all an incomplete read: an empty read is never
+        # "complete" with no node.
+        if not out.is_answer: return nodes, False
+        answer = out.answer or {}
+        page = ((answer.get("data") or {}).get("repository") or {}).get("issues")
+        if out.partial or not isinstance(page, dict): return nodes, False
         nodes += [n for n in page.get("nodes") or [] if isinstance(n, dict)]
         info = page.get("pageInfo")
         if not isinstance(info, dict) or not isinstance(info.get("hasNextPage"), bool): return nodes, False
@@ -685,7 +681,9 @@ def board_pass(fetch_open=None, fetch_landed=None, repos=None):
         with _board_lock:
             board_cache["err"] = str(e)[:80]
             set_part("prs", err=board_cache["err"])
-    with _board_lock: save_board()
+    with _board_lock:
+        board_cache["gh_rate"] = {"t": time.time(), "per_min": ghread.graphql_rate(STATE)}   # which reader spends the budget (#3144)
+        save_board()
     # Every pass writes its flow read, whole or not (#894): a failed read is a flow_skip that counts the last whole read's cards.
     rows = items if items is not None else (board_cache.get("items") or [])
     if items is None:
@@ -884,10 +882,15 @@ _board_lock = threading.Lock()   # the fast read and the full read write one cac
 def _fast_root():
     """The GraphQL root of the project's owner: `organization` for an organization, else `user`."""
     return "organization" if board_seam().binding.kind == "orgs" else "user"
+def _throttle():
+    """The one shared governor: the hub spends the same bucket and observes the same cooldown as the loop (#2207, #3144)."""
+    return ghthrottle.Throttle(state_dir=STATE, clock=time.time)
 def _graphql(query, variables, timeout):
-    """One fast-read page through the GitHub door: a refusal, a failure or a partial answer raises, so no page moves a card."""
-    out = ghread.graphql_read(query, variables, timeout=timeout, pass_name="fast-board")
-    if not out.is_answer: raise RuntimeError(out.line())
+    """One fast-read page through the GitHub door: a refusal, a failure or a partial answer raises, so no page moves a card.
+    A refusal that GitHub attributes to how fast we asked writes the shared cooldown, and the line names which limit it
+    was: the secondary limit, or the hour's budget (#3144)."""
+    out = _throttle().graphql(query, variables, timeout=timeout, pass_name="fast-board")
+    if not out.is_answer: raise RuntimeError(out.line() + (f"; {out.detail}" if out.detail else ""))
     if out.partial: raise RuntimeError("partial answer: " + ", ".join(out.partial))
     return out.answer
 def fast_board_pass():

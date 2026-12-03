@@ -84,10 +84,12 @@ import hashlib
 import json
 import os
 import random
+import itertools
 import re
 import sys
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -96,6 +98,7 @@ import ghread
 BUDGET_ENV = "SG_GH_BUDGET"
 WINDOW_ENV = "SG_GH_WINDOW"
 COOLDOWN_ENV = "SG_GH_COOLDOWN"
+SECONDARY_COOLDOWN_ENV = "SG_GH_SECONDARY_COOLDOWN"
 JITTER_ENV = "SG_GH_COOLDOWN_JITTER"
 STATE_ENV = "SG_STATE"
 CACHE_WINDOW_ENV = "SG_GH_CACHE_WINDOW"
@@ -112,6 +115,10 @@ DEFAULT_STRETCH_FLOOR = 1500
 DEFAULT_BUDGET = 300  # requests per window, shared by every process
 DEFAULT_WINDOW = 60.0  # seconds in a window
 DEFAULT_COOLDOWN = 900.0  # the first self-attributed 403/429 holds every reader back for this long
+# The secondary limit clears in minutes and is caused by how fast we asked, not by the hour running out: holding every
+# reader for a quarter of an hour over a burst stops the loop for a refusal that is already over. The hour's budget keeps
+# DEFAULT_COOLDOWN, because that wait is real until the window rolls.
+DEFAULT_SECONDARY_COOLDOWN = 120.0
 DEFAULT_JITTER = 60.0  # seconds of jitter added to it, drawn per writer, so two wake-ups do not collide
 DEFAULT_AGGREGATE_WINDOW = 90.0  # seconds the open lists are answered from the snapshot, for a caller that chose it
 DEFAULT_CACHE_WINDOW = 60.0  # seconds a snapshot answers a repeated read; one bucket window, so a beat-by-beat loop repeats at most once
@@ -228,9 +235,12 @@ def _read_json(path: Path) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+_WRITE_SEQ = itertools.count(1)  # one temp name per write: a thread id is reused, and two threads of one process share a pid
+
+
 def _write_json(path: Path, value: dict[str, Any]) -> None:
     """Replace the file atomically: a reader in another process sees the old state or the new one, never half of either."""
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{next(_WRITE_SEQ)}.tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text(json.dumps(value, sort_keys=True))
@@ -257,6 +267,29 @@ def _self_attributed(out: ghread.Read, status: int | None) -> bool:
     if not out.is_refused:
         return False
     return status == 429 or bool(_SELF_ATTRIBUTED.search(out.message))
+
+
+# GitHub's two different refusals, in its own words. The hour's budget says "API rate limit exceeded for user ID"; the
+# secondary limit says "secondary rate limit", and answers "API rate limit already exceeded" when a client asks too fast
+# while the hour still has points (#3144: 4,525 left and refused). A caller that shows a secondary limit as a spent hour
+# sends the owner to wait for a reset that is not coming.
+_SECONDARY = re.compile(r"secondary|already exceeded", re.IGNORECASE)
+_HOURLY = re.compile(r"rate limit exceeded", re.IGNORECASE)
+
+
+def limit_kind(message: str) -> str:
+    """Which limit GitHub's words name: `secondary` for the limit on how fast a client asks, `hourly` for the hour's
+    budget, and `""` when the words name neither (a permission fault, for one)."""
+    text = message or ""
+    if _SECONDARY.search(text):
+        return "secondary"
+    return "hourly" if _HOURLY.search(text) else ""
+
+
+def _held_note(held: dict[str, Any]) -> str:
+    """The words a read held by the cooldown answers with: which limit refused it, and that it retries."""
+    kind = str(held.get("kind") or "")
+    return f"the {kind} limit refused it" if kind else "GitHub refused it"
 
 
 def fact_class(route: str) -> str:
@@ -387,6 +420,7 @@ class Throttle:
         self.budget = float(budget) if budget is not None else _number(BUDGET_ENV, DEFAULT_BUDGET)
         self.window = float(window) if window is not None else _number(WINDOW_ENV, DEFAULT_WINDOW)
         self.cooldown = float(cooldown) if cooldown is not None else _number(COOLDOWN_ENV, DEFAULT_COOLDOWN)
+        self.secondary_cooldown = _number(SECONDARY_COOLDOWN_ENV, DEFAULT_SECONDARY_COOLDOWN) if cooldown is None else self.cooldown
         self.jitter = float(jitter) if jitter is not None else _number(JITTER_ENV, DEFAULT_JITTER)
         self.clock = clock
         self.sleeper = sleeper
@@ -451,18 +485,21 @@ class Throttle:
             return
         jitter = self.rand() * self.jitter
         now = self.clock()
+        kind = limit_kind(out.message)
+        base = self.secondary_cooldown if kind == "secondary" else self.cooldown
         _write_json(
             self.cooldown_path,
             {
-                "until": now + self.cooldown + jitter,
+                "until": now + base + jitter,
                 "at": now,
-                "base": self.cooldown,
+                "base": base,
                 "jitter": jitter,
                 "message": out.message,
                 "request_id": out.request_id,
                 "pid": os.getpid(),
                 "pass": ghread.current_pass(),  # who owns it: the answer to "the loop is quiet, or has no quota left?"
                 "pool": pool,  # which limit was exhausted: graphql and core are separate, and the pass alone does not say which
+                "kind": kind,  # hourly budget or secondary limit: a spent hour and a burst wait differently
             },
         )
 
@@ -513,7 +550,7 @@ class Throttle:
                 kind=ghread.REFUSED,
                 message=str(held.get("message", "")),
                 request_id=str(held.get("request_id", "")),
-                detail=f"cooling down for {self._remaining(held):.0f}s more (no request sent)",
+                detail=f"cooling down for {self._remaining(held):.0f}s more; {_held_note(held)} (no request sent)",
             )
         hold = quota_hold(self.state_dir, self.clock())
         if hold is not None:
@@ -534,6 +571,57 @@ class Throttle:
         self._log(route, ghread.MISS, out.kind, cost=out.cost, remaining=out.remaining)
         if _self_attributed(out, status["code"]):
             self.write_cooldown(out, _pool_of(route, out.body))
+        return out
+
+    def graphql(
+        self,
+        query: str,
+        variables: dict[str, Any] | None = None,
+        transport: ghread.TransportFn | None = None,
+        timeout: float | None = None,
+        pass_name: str | None = None,
+    ) -> ghread.Read:
+        """One GraphQL read under the same cooldown and bucket a REST read takes (#3144).
+
+        A refusal GitHub attributes to how fast we asked writes the shared cooldown, so every reader on the machine backs
+        off, and the record names which limit refused it. A read the cooldown holds answers without a request and says
+        when it retries. `ghread.graphql_read` keeps the three outcomes apart and writes the one call log line; this
+        method adds the governor in front of it, never a second door.
+        """
+        held = self.holding()
+        if held:
+            self._log("graphql", ghread.MISS, ghread.COOLING)
+            return ghread.Read(
+                kind=ghread.REFUSED,
+                message=str(held.get("message", "")),
+                request_id=str(held.get("request_id", "")),
+                detail=f"cooling down for {self._remaining(held):.0f}s more; {_held_note(held)} (no request sent)",
+            )
+        hold = quota_hold(self.state_dir, self.clock())
+        if hold is not None:
+            pool, left = hold
+            self._log("graphql", ghread.MISS, ghread.COOLING)
+            return ghread.Read(kind=ghread.FAILED, detail=f"quota pool {pool} has {left} requests left, under SG_GH_FLOOR: no request sent")
+        self.spend()
+
+        def probe(route: str) -> ghread.Transport:
+            if transport is not None:
+                res = transport(route)
+            else:
+                # The door's own request, with `--include` because the quota headers are what `_note_quota` keeps.
+                res = ghread.graphql_transport(query, variables, timeout)
+            if res.rc == 0:
+                self._note_quota(res.body)
+            return res
+
+        out = ghread.graphql_read(query, variables, transport=probe, timeout=timeout, pass_name=pass_name)
+        if _self_attributed(out, None):
+            self.write_cooldown(out, "graphql")
+            kind = limit_kind(out.message)
+            if kind:
+                # Name the limit on the refusal itself, not only in the cooldown the next reader reads: the reader that
+                # was refused is the one that reports, and "the hour is spent" over 4,525 points left is a wrong diagnosis.
+                out = replace(out, detail=f"the {kind} limit refused it; every reader holds until the cooldown ends")
         return out
 
     def _note_quota(self, body: str) -> None:
