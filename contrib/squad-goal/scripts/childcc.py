@@ -71,6 +71,7 @@ reason (ADR-0134, revformat.py's fingerprint); changed findings start the next f
 import json, os, pathlib, re, subprocess, sys, time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))   # the seam module sits beside this script; a run under -I has the script's directory off sys.path
 import child_issues   # the issues a child's spawn text names (#555)
+import ghread   # the one GitHub door (ADR-0277), so this read spends the profile's App budget and not the owner's (#3148)
 import issue_ledger   # the issue's loop facts: the head a run requeued its child on is a fact there, never a marker (ADR-0149)
 from issue_state import board_state
 from board_columns import claimed_names, REVIEWING, batching_column   # the claimed card names: "Doing" on this board, "In Progress" on the default (#1342); the review column's canonical name (#2155)
@@ -514,7 +515,8 @@ for key, r, child, why, n, finished, d, lwhy, ok, own, rnd in pending[k0:] + pen
     visited.add(key)
     HELD.update(key=key, step="enter", rk=None); publish()
     name = pathlib.Path(r).name; mk = A / f"cc-{name}-{child}"
-    e = subprocess.run(["gh", "api", f"repos/{repo}/issues/{n}", "-q", ".state"], capture_output=True, text=True); s = e.stdout.strip()
+    e = subprocess.run(["gh", "api", f"repos/{repo}/issues/{n}", "-q", ".state"], capture_output=True, text=True,
+                       env=ghread.gh_env()); s = e.stdout.strip()
     if e.returncode or s not in ("open", "closed"):   # a failed read is no answer: no done marker, so the child is tried again on the next pass (#848)
         CAUSE[key] = f"its issue state could not be read ({(e.stderr or s).strip()[:200] or f'exit {e.returncode}'})"
         logged(f"state {name} {child}", f"CHILDCC SKIP #{n} ({name} {child}): {CAUSE[key]}; no marker, tried on the next pass")

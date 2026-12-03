@@ -36,6 +36,7 @@
 ghcall_here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${SG_GHREAD:=python3 $ghcall_here/ghread.py}"   # the interface module: one place to point at another build of it
 : "${SG_GHSNAP:=python3 $ghcall_here/ghthrottle.py}"   # the throttled, snapshotting reader behind gh_snapshot
+: "${SG_GHAPP:=python3 $ghcall_here/ghapp.py}"   # the App seam: gh_get and gh_send exec gh on this profile's App token (#3148)
 
 # _gh_refused <body>: 0 when the body is GitHub's own refusal shape: a REST message beside a status, or a GraphQL `errors[]`
 # list with no `data` (a rate limit comes back that way, with gh exit 0 or 1). Any body that is not JSON, or is JSON without
@@ -68,6 +69,14 @@ _gh_log_as() {
   $SG_GHREAD --log "$transport" "$route" "$cache" "$outcome" $points >/dev/null 2>&1 || true
 }
 _gh_log() { _gh_log_as miss "$@"; }   # a read: the snapshot answers it or it is a miss
+
+# _gh_gh_api <gh api args…>   The `gh api` behind gh_get and gh_send, run on this profile's App installation token when
+# the seam ships beside this file (#3148). A fixture that copies ghcall.sh with no ghapp.py keeps the caller's login; a
+# profile that names an App and carries no seam is a loud failure, never a silent fall back to the owner's budget.
+_gh_gh_api() {
+  if [ -f "$ghcall_here/ghapp.py" ] || [ -n "${SG_GH_APP_ID:-}" ]; then $SG_GHAPP --exec -- gh api "$@"
+  else gh api "$@"; fi
+}
 
 # _gh_child_merge <gh args…>: 0 when a child session asks to merge a PR, by `pr merge` or by `PUT .../pulls/N/merge`. A child
 # session is a call the engine started (`SG_CHILD_SESSION`, exported by the call environment): the loop merges, so the door
@@ -530,7 +539,7 @@ _gh_read() {   # _gh_read <reader command> <route> [-q <jq filter>]
 gh_get() {
   local o rc
   if _gh_child_merge "$@"; then _gh_log refused "" "$@"; _gh_child_merge_line; return 2; fi
-  o=$(gh api "$@" 2>/dev/null); rc=$?
+  o=$(_gh_gh_api "$@" 2>/dev/null); rc=$?
   if [ "$rc" -eq 0 ] && ! _gh_refused "$o"; then _gh_log answer "$o" "$@"; printf '%s' "$o"; return 0; fi
   if _gh_refused "$o"; then _gh_log refused "$o" "$@"; _gh_refusal_line "$o"; return 2; fi
   _gh_log failed "$o" "$@"
@@ -550,7 +559,7 @@ gh_send() {
   done
   local o rc
   if _gh_child_merge "${args[@]}"; then _gh_log_as write refused "" "${args[@]}"; _gh_child_merge_line; return 2; fi
-  o=$(gh api "${args[@]}" 2>/dev/null); rc=$?
+  o=$(_gh_gh_api "${args[@]}" 2>/dev/null); rc=$?
   if _gh_refused "$o"; then _gh_log_as write refused "$o" "${args[@]}"; _gh_refusal_line "$o"; return 2; fi
   if [ "$rc" -ne 0 ]; then _gh_log_as write failed "$o" "${args[@]}"; printf 'failed: the write reached no verdict (gh exited %s)\n' "$rc"; return 1; fi
   _gh_log_as write done "$o" "${args[@]}"
