@@ -110,6 +110,21 @@ def test_a_graphql_call_names_the_points_its_own_pool_had_left(tmp_path: Path) -
     assert _log(tmp_path)[0].remaining == 4321
 
 
+def test_a_graphql_answer_carries_the_cost_it_states(tmp_path: Path) -> None:
+    """Item 1: the answer's own `data.rateLimit.cost` is the points the call spent."""
+    body = '{"data":{"rateLimit":{"cost":7,"remaining":4300}}}'
+    _run(tmp_path, ["api", "graphql", "-f", "query={rateLimit{cost}}"], body=body)
+
+    assert _log(tmp_path)[0].cost == 7
+
+
+def test_a_filtered_answer_names_no_cost_and_is_never_a_guess(tmp_path: Path) -> None:
+    """`-q` leaves no field to read, and the shim never re-runs the call to find one."""
+    _run(tmp_path, ["api", "graphql", "-q", ".data.rateLimit", "-f", "query={rateLimit{cost}}"], body="3584")
+
+    assert _log(tmp_path)[0].cost is None
+
+
 def test_a_graphql_call_is_logged_as_graphql(tmp_path: Path) -> None:
     _run(tmp_path, ["api", "graphql", "-f", "query={viewer{login}}"])
 

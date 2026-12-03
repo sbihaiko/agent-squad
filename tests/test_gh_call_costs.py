@@ -88,7 +88,7 @@ def test_the_cost_report_sums_the_points_of_each_caller_over_the_window(tmp_path
     profile = report[0]
     assert profile.name == "agent-squad"
     assert [(c.caller, c.points, c.calls) for c in profile.callers] == [("board-states", 5, 2), ("reconcile", 2, 1)]
-    assert profile.callers[0].per_min == 2.0
+    assert profile.callers[0].per_min == round(2 / 60, 1)
 
 
 def test_the_cost_report_reads_the_root_log_beside_every_profile(tmp_path: Path) -> None:

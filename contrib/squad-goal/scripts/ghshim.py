@@ -137,6 +137,22 @@ def graphql_points(headers: dict[str, str]) -> int | None:
     return int(value) if value.isdigit() else None
 
 
+def graphql_cost(body: str) -> int | None:
+    """The points a GraphQL answer says it cost, when the answer still carries `data.rateLimit.cost` on stdout.
+
+    A caller that filtered the body with `-q` or `--template` left no field to read, and the shim never re-runs the call
+    to find one: the cost is then unknown, never guessed (#3145)."""
+    import json
+
+    try:
+        value = json.loads(body)
+    except ValueError:
+        return None
+    limit = ((value.get("data") if isinstance(value, dict) else None) or {})
+    number = (limit.get("rateLimit") or {}).get("cost") if isinstance(limit, dict) else None
+    return number if isinstance(number, int) and not isinstance(number, bool) else None
+
+
 def strip_headers(body: str) -> tuple[str, dict[str, str]]:
     """The body without the header block `--include` put in front of it, and the headers, names lowercased."""
     if not body.startswith("HTTP/"):
@@ -167,22 +183,24 @@ def main(argv: list[str]) -> int:
     except OSError as exc:
         sys.stderr.write(f"ghshim: {exc}\n")
         return 127
-    body, remaining = done.stdout, None
+    body, remaining, cost = done.stdout, None, None
     if include:
         body, headers = strip_headers(done.stdout)
         remaining = graphql_points(headers)
-    log(args, remaining, done.returncode)
+    if transport_of(args) == "GraphQL":
+        cost = graphql_cost(body)
+    log(args, remaining, done.returncode, cost)
     sys.stdout.write(body)
     sys.stderr.write(done.stderr)
     return done.returncode
 
 
-def log(args: list[str], remaining: int | None, rc: int) -> None:
+def log(args: list[str], remaining: int | None, rc: int, cost: int | None = None) -> None:
     """One line in the profile's `api.log`. It never raises: a log the call cannot write is a lost line, not a lost call."""
     outcome = ghread.ANSWER if rc == 0 else ghread.REFUSED
     try:
         ghread.log_call(None, route_of(args), ghread.WRITE if is_write(args) else ghread.MISS, outcome,
-                        transport=transport_of(args), pass_name=caller(), remaining=remaining)
+                        transport=transport_of(args), pass_name=caller(), remaining=remaining, cost=cost)
     except Exception:   # noqa: BLE001 - the call outranks the line, whatever went wrong in the writer
         return
 
