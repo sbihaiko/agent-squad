@@ -780,6 +780,17 @@ def graphql_argv(query: str, variables: dict[str, Any] | None = None) -> list[st
     return argv
 
 
+def graphql_transport(query: str, variables: dict[str, Any] | None = None, timeout: float | None = None) -> Transport:
+    """The one request a GraphQL read runs: `gh api --include graphql -f query=...`, headers and answer together.
+
+    `--include` keeps the quota headers beside the body, which is what the throttle reads to know what the pool has left.
+    It lives here, not beside a caller, because this module is the door: a caller that ran `gh` itself would sit outside
+    the governor and the migration budget (`check-gh-interface.py`, ADR-0277)."""
+    p = subprocess.run(["gh", "api", "--include", *graphql_argv(query, variables)], capture_output=True, text=True,
+                       check=False, timeout=timeout)
+    return Transport(rc=p.returncode, body=p.stdout, detail=(p.stderr or "").strip())
+
+
 def graphql_read(query: str, variables: dict[str, Any] | None = None, transport: TransportFn | None = None,
                  timeout: float | None = None, pass_name: str | None = None) -> Read:
     """One GraphQL read of a query no aggregate route names, through the same three-outcome contract (`read`), and one
@@ -977,6 +988,27 @@ def parse_call(text: str) -> Call | None:
     if (cost is None) != (parts[6] == "-") or (remaining is None) != (parts[7] == "-"):
         return None   # a points column that is neither a number nor the dash: no line this reader trusts
     return Call(at, parts[1], parts[2], parts[3], parts[4], parts[5], cost, remaining)
+
+
+def graphql_rate(state: Path | str | None = None, seconds: float = 300.0,
+                 clock: Callable[[], float] = time.time) -> dict[str, float]:
+    """GraphQL requests per minute, one entry per pass, over the last `seconds` of the call log, busiest first.
+
+    The hub shows which reader spends the budget (#3144): one pass can empty an hour while every other looks idle, and a
+    refusal is then read as "the loop is quiet" instead of "this caller asked too fast"."""
+    path = (Path(state) if state is not None else state_dir()) / LOG_FILE
+    since = clock() - seconds
+    counts: dict[str, int] = {}
+    try:
+        text = path.read_text(errors="replace")
+    except OSError:
+        return {}
+    for line in text.splitlines():
+        call = parse_call(line)
+        if call is None or call.transport != "GraphQL" or call.at < since:
+            continue
+        counts[call.pass_name] = counts.get(call.pass_name, 0) + 1
+    return {name: round(n * 60.0 / seconds, 1) for name, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))}
 
 
 def log_call(
