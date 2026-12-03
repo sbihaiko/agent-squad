@@ -1121,7 +1121,7 @@ def cost_report(minutes: float = 60.0, root: Path | str | None = None,
         if not calls:
             continue
         callers = tuple(
-            CallerCost(who, points.get(who, 0), n, unpriced.get(who, 0), round(n * 60.0 / minutes, 1))
+            CallerCost(who, points.get(who, 0), n, unpriced.get(who, 0), round(n / minutes, 1))
             for who, n in sorted(calls.items(), key=lambda kv: (-points.get(kv[0], 0), -kv[1], kv[0]))
         )
         out.append(ProfileCost(name, callers))
