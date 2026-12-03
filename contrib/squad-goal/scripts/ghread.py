@@ -194,6 +194,44 @@ class Write:
         return f"failed: no verdict: {self.detail}"
 
 
+class GhAppError(RuntimeError):
+    """The App seam is armed and cannot mint, so the call stops: the loop never falls back to the owner's budget."""
+
+
+_SEAM: Any = None   # the App seam module, imported once; False where a fixture copies this reader alone
+
+
+def _seam() -> Any:
+    global _SEAM
+    if _SEAM is None:
+        try:
+            import ghapp as module
+            _SEAM = module
+        except ImportError:
+            _SEAM = False
+    return _SEAM or None
+
+
+def gh_env() -> dict[str, str]:
+    """The environment every `gh` this module starts runs in: the caller's, plus this profile's App installation token
+    when the owner armed the App (`ghapp.gh_env`). With no App it is the caller's environment unchanged, so the owner's
+    login keeps working. A key the App seam cannot read is `GhAppError` and stops the call: the loop never falls back to
+    the owner's shared budget without saying so (#3148). A fixture that copies this reader alone keeps the caller's
+    login, and still stops when an App is named, because then no seam means no token (#848's rule: no answer is no
+    answer).
+    """
+    seam = _seam()
+    if seam is None:
+        if os.environ.get("SG_GH_APP_ID"):
+            raise GhAppError("SG_GH_APP_ID is set, but ghapp.py does not ship beside ghread.py; no call spends the owner's budget")
+        return dict(os.environ)
+    try:
+        binding = seam.gh_env()
+    except seam.GhAppError as exc:
+        raise GhAppError(str(exc)) from exc
+    return {**os.environ, **binding}
+
+
 TransportFn = Callable[[str], Transport]
 # A write hands its transport the argv `gh api` would run (["--method", <method>, <route>, "-f", <k>=<v>, ...]), not a
 # bare route: a stub has to see the method and the fields to prove the write it drove is the write that was asked for.
@@ -208,7 +246,7 @@ def gh_transport(route: str, timeout: float | None = None) -> Transport:
     one answered it.
     """
     argv = ["gh", "api", "--include", *aggregate_argv(route)]
-    p = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=timeout)
+    p = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=timeout, env=gh_env())
     return Transport(rc=p.returncode, body=p.stdout, detail=(p.stderr or "").strip())
 
 
@@ -434,7 +472,7 @@ def _shared_run_id(checks: list[dict[str, Any]]) -> int | None:
 
 
 def _gh_rest_get(argv: list[str]) -> Transport:
-    p = subprocess.run(["gh", "api", *argv], capture_output=True, text=True, check=False)
+    p = subprocess.run(["gh", "api", *argv], capture_output=True, text=True, check=False, env=gh_env())
     return Transport(rc=p.returncode, body=p.stdout, detail=(p.stderr or "").strip())
 
 
@@ -754,7 +792,7 @@ def graphql_read(query: str, variables: dict[str, Any] | None = None, transport:
 
     def run(route: str, when: float | None = None) -> Transport:
         p = subprocess.run(["gh", "api", "--include", *argv], capture_output=True, text=True, check=False,
-                           timeout=timeout if when is None else when)
+                           timeout=timeout if when is None else when, env=gh_env())
         return Transport(rc=p.returncode, body=p.stdout, detail=(p.stderr or "").strip())
 
     try:
@@ -799,7 +837,7 @@ def gh_conditional_transport(route: str, etag: str, timeout: float | None = None
     """
     p = subprocess.run(
         ["gh", "api", "--include", "-H", f"If-None-Match: {etag}", route], capture_output=True, text=True, check=False,
-        timeout=timeout,
+        timeout=timeout, env=gh_env(),
     )
     return Transport(rc=p.returncode, body=p.stdout, detail=(p.stderr or "").strip())
 
@@ -810,7 +848,7 @@ def gh_write_transport(argv: list[str]) -> Transport:
     The request id of a refusal rides in the response headers, and a refused write is exactly the refusal a caller has
     to be able to name in the log.
     """
-    p = subprocess.run(["gh", "api", "--include", *argv], capture_output=True, text=True, check=False)
+    p = subprocess.run(["gh", "api", "--include", *argv], capture_output=True, text=True, check=False, env=gh_env())
     return Transport(rc=p.returncode, body=p.stdout, detail=(p.stderr or "").strip())
 
 
@@ -1020,4 +1058,9 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    try:
+        sys.exit(main(sys.argv))
+    except GhAppError as exc:
+        # The App seam holds the call: a missing key or a refused mint is a loud failure, never the owner's budget (#3148).
+        sys.stderr.write(f"failed: {exc}\n")
+        sys.exit(1)

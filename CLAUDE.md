@@ -69,6 +69,8 @@ One line per rule ADR, with its guard. The ADR holds the reasoning; [docs/adr/RE
 - **The landing's gate goes first in the queue, a child's count is one and its battery a delta; a full-battery gate waits for its slots in the lock, and a try-mode gate answers 73** ([ADR-0174](docs/adr/0174-the-landings-gate-is-first-in-the-queue.md)). Guard: `test-serial.sh`, `test-fast-gate.sh`.
 - **A premise is checked, never assumed: a round proves what reading proves, probes what runs settle, asks the owner at most five; a named proxy answers when the owner is away; the owner wins** ([ADR-0155](docs/adr/0155-a-premise-is-checked-never-assumed.md)). Guard: `tests/test_premise_check.py`.
 
+- **Each profile authenticates as a GitHub App installation: one App, one key, one token per profile behind `ghapp`, and `gh` runs on it; a missing key stops the call** ([ADR-0182](docs/adr/0182-each-profile-authenticates-as-a-github-app-installation.md)). Guard: `tests/test_ghapp.py`.
+
 ### Run engine
 
 - **Run truth lives in one module; the exit code is a function of one verdict** ([ADR-0019](docs/adr/0019-run-truth-in-one-module.md)). Guard: none yet.
