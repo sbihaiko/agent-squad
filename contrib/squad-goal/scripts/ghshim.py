@@ -126,6 +126,17 @@ def with_include(args: list[str]) -> bool:
     return not sys.stdout.isatty()
 
 
+def graphql_points(headers: dict[str, str]) -> int | None:
+    """The points the response names, and only when it names the GraphQL pool.
+
+    `x-ratelimit-remaining` answers for the pool the request spent (`x-ratelimit-resource`): a REST call's header is the
+    core pool, and writing it in a column the GraphQL report reads would misprice the hour (#3145)."""
+    if headers.get("x-ratelimit-resource", "").strip().lower() != "graphql":
+        return None
+    value = headers.get("x-ratelimit-remaining", "").strip()
+    return int(value) if value.isdigit() else None
+
+
 def strip_headers(body: str) -> tuple[str, dict[str, str]]:
     """The body without the header block `--include` put in front of it, and the headers, names lowercased."""
     if not body.startswith("HTTP/"):
@@ -159,8 +170,7 @@ def main(argv: list[str]) -> int:
     body, remaining = done.stdout, None
     if include:
         body, headers = strip_headers(done.stdout)
-        value = headers.get("x-ratelimit-remaining", "").strip()
-        remaining = int(value) if value.isdigit() else None
+        remaining = graphql_points(headers)
     log(args, remaining, done.returncode)
     sys.stdout.write(body)
     sys.stderr.write(done.stderr)
