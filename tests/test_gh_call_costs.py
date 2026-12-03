@@ -39,7 +39,8 @@ ghread = _load("ghread", SCRIPTS / "ghread.py")
 def _refusal_with_headers(remaining: int) -> str:
     """A GraphQL rate-limit refusal as `gh api --include` hands it over: the headers, then the errors body."""
     body = f'{{"data":null,"errors":[{{"message":"{RATE_LIMIT_MESSAGE}"}}]}}'
-    return f"HTTP/2.0 200 \r\nx-ratelimit-remaining: {remaining}\r\nx-ratelimit-used: {5000 - remaining}\r\n\r\n{body}"
+    return (f"HTTP/2.0 200 \r\nx-ratelimit-resource: graphql\r\nx-ratelimit-remaining: {remaining}\r\n"
+            f"x-ratelimit-used: {5000 - remaining}\r\n\r\n{body}")
 
 
 def _line(at: float, transport: str, route: str, outcome: str, who: str, cost: int | None) -> str:

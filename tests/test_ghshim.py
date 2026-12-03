@@ -34,11 +34,13 @@ ghshim = _load("ghshim", SCRIPTS / "ghshim.py")
 RUN = "run-20261203-123517-f9ddbd"
 
 
-def _stub(tmp_path: Path, *, rc: int = 0, body: str = '{"number": 1}', remaining: int = 4321) -> Path:
+def _stub(tmp_path: Path, *, rc: int = 0, body: str = '{"number": 1}', remaining: int = 4321,
+          resource: str = "graphql") -> Path:
     """A real `gh` stand-in: it prints the header block `--include` asks for, then the body, and exits `rc`."""
     p = tmp_path / "bin" / "gh"
     p.parent.mkdir(parents=True, exist_ok=True)
-    head = f"printf 'HTTP/2.0 200 OK\\r\\nx-ratelimit-remaining: {remaining}\\r\\n\\r\\n'"
+    head = (f"printf 'HTTP/2.0 200 OK\\r\\nx-ratelimit-resource: {resource}\\r\\n"
+            f"x-ratelimit-remaining: {remaining}\\r\\n\\r\\n'")
     p.write_text(
         "#!/bin/sh\n"
         f'[ "$2" = "--include" ] && {head}\n'
@@ -57,8 +59,8 @@ def _log(tmp_path: Path) -> list[ghread.Call]:
 
 
 def _run(tmp_path: Path, argv: list[str], *, pwd: Path | None = None, rc: int = 0,
-         body: str = '{"number": 1}') -> tuple[int, str]:
-    stub = _stub(tmp_path, rc=rc, body=body)
+         body: str = '{"number": 1}', resource: str = "graphql") -> tuple[int, str]:
+    stub = _stub(tmp_path, rc=rc, body=body, resource=resource)
     env = dict(os.environ, SG_REAL_GH=str(stub), SG_STATE=str(tmp_path / "state"), SG_GH_PASS="")
     env.pop("SG_GH_PASS", None)
     env["PWD"] = str(pwd or tmp_path)
@@ -83,7 +85,7 @@ def test_the_shim_names_the_run_it_works_for_by_the_worktree_path(tmp_path: Path
         os.environ.update(saved)
 
 
-def test_a_gh_api_call_is_logged_as_the_run_with_the_remaining_points_the_header_names(tmp_path: Path) -> None:
+def test_a_gh_api_call_is_logged_as_the_run_that_made_it(tmp_path: Path) -> None:
     rc, out = _run(tmp_path, ["api", "repos/o/r/issues/1"], pwd=tmp_path / "runs" / RUN / "ws")
 
     assert rc == 0
@@ -93,7 +95,19 @@ def test_a_gh_api_call_is_logged_as_the_run_with_the_remaining_points_the_header
     assert calls[0].pass_name == RUN
     assert calls[0].route == "repos/o/r/issues/1"
     assert calls[0].transport == "REST"
-    assert calls[0].remaining == 4321
+
+
+def test_a_rest_call_never_writes_the_core_pools_reading_in_the_graphql_column(tmp_path: Path) -> None:
+    """Item 6 is the GraphQL pool's reading: a REST answer's header is the core pool and belongs in no GraphQL line."""
+    _run(tmp_path, ["api", "repos/o/r/issues/1"], resource="core")
+
+    assert _log(tmp_path)[0].remaining is None
+
+
+def test_a_graphql_call_names_the_points_its_own_pool_had_left(tmp_path: Path) -> None:
+    _run(tmp_path, ["api", "graphql", "-f", "query={rateLimit{cost remaining}}"])
+
+    assert _log(tmp_path)[0].remaining == 4321
 
 
 def test_a_graphql_call_is_logged_as_graphql(tmp_path: Path) -> None:

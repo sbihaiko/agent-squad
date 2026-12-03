@@ -281,6 +281,17 @@ def _header_points(headers: dict[str, str], name: str) -> int | None:
     return int(value) if value.isdigit() else None
 
 
+def graphql_pool_points(headers: dict[str, str]) -> int | None:
+    """The points a response names, and only when it names the GraphQL pool.
+
+    `x-ratelimit-remaining` answers for the pool the request spent, which `x-ratelimit-resource` names: a REST answer's
+    header is the core pool, and a log line that wrote it would misprice an hour the report reads in GraphQL points
+    (#3145). A response that names no resource is unknown, never a guess."""
+    if headers.get("x-ratelimit-resource", "").strip().lower() != "graphql":
+        return None
+    return _header_points(headers, "x-ratelimit-remaining")
+
+
 def _decode(body: str) -> tuple[Any, bool]:
     """The parsed body and whether it parsed. An empty body is an answer too: GitHub answered with nothing."""
     if not body.strip():
@@ -772,7 +783,7 @@ def read(route: str, transport: TransportFn | None = None) -> Read:
         cost, remaining = rate_limit(value)
         return Read(kind=ANSWER, answer=shaped, body=json.dumps(shaped), cost=cost, remaining=remaining)
     cost, remaining = (rate_limit(value) if kind == ANSWER
-                       else (None, _header_points(headers, "x-ratelimit-remaining")))
+                       else (None, graphql_pool_points(headers)))
     return Read(kind=kind, answer=value, body=raw, message=message, request_id=request_id, detail=detail,
                 cost=cost, remaining=remaining)
 
@@ -857,7 +868,7 @@ def _graphql_outcome(res: Transport) -> Read:
                 request_id = headers.get("x-github-request-id") or (
                     _REQUEST_ID_IN_MESSAGE.search("; ".join(errors)) or [None, ""])[1]
                 return Read(kind=REFUSED, message="; ".join(errors), request_id=str(request_id),
-                            remaining=_header_points(headers, "x-ratelimit-remaining"))
+                            remaining=graphql_pool_points(headers))
             return Read(kind=FAILED, detail="the query answered no data")
         cost, remaining = rate_limit(value)
         return Read(kind=ANSWER, answer=value, body=json.dumps(value), partial=errors, cost=cost, remaining=remaining)
