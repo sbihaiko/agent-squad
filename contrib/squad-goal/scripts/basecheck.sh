@@ -26,6 +26,23 @@ sg_ci_class() { jq -r 'if (.check_runs | type) != "array" then error("not a chec
 # sg_ci_bad: the first completed check that did not end success, skipped, neutral, cancelled or timed_out, as "<name> ended <conclusion>"; empty when none.
 sg_ci_bad() { jq -r '[.check_runs[] | select(.status == "completed") | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral" and .conclusion != "cancelled" and .conclusion != "timed_out") | "\(.name) ended \(.conclusion)"] | first // ""' 2>/dev/null; }
 
+# sg_ci_collapse <sha> <check-runs-json>: the same answer with the check runs of superseded workflow runs dropped (#3167).
+# The commit route answers with every check run that any workflow ever wrote for the sha. `filter=latest` is the default
+# and it collapses attempts inside one check suite only: two dispatches of one workflow both answer, so a green rerun
+# leaves the red of the older dispatch in the list and the landing pass holds a branch whose checks are green
+# (EglantinePS5 #19, 2026-12-11). This reads the actions runs of the sha, keeps the newest run of each workflow and the
+# check runs that belong to those runs. A check that belongs to no listed run is kept: the collapse never hides a check
+# it cannot attribute. A read that fails, or an answer with no run list, leaves the input unchanged.
+sg_ci_collapse() { local sha=$1 cr=$2 runs t1 t2 out h
+  [ -n "$cr" ] || { printf '%s' "$cr"; return; }
+  runs=$(gh_api "repos/$SG_REPO/actions/runs?head_sha=$sha&per_page=100" 2>/dev/null) || runs=
+  case "$runs" in *workflow_runs*) ;; *) printf '%s' "$cr"; return;; esac
+  h=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+  t1=$(mktemp "${TMPDIR:-/tmp}/sgci.XXXXXX"); t2=$(mktemp "${TMPDIR:-/tmp}/sgci.XXXXXX")
+  printf '%s' "$cr" > "$t1"; printf '%s' "$runs" > "$t2"
+  out=$(python3 "$h/ci_latest.py" "$t1" "$t2" 2>/dev/null); rm -f "$t1" "$t2"
+  case "$out" in "{\"check_runs\""*) printf '%s' "$out";; *) printf '%s' "$cr";; esac; }
+
 # sg_ci_jobs <run-id>: every job of one workflow run, as one JSON array, read through the door a page at a time (#1629). The jobs
 # route answers an object, {"total_count":n,"jobs":[...]}, and gh_pages reads array pages only, so each page is asked through
 # gh_api and projected to its `.jobs`; a page shorter than per_page ends the read. A page the door refuses or fails ends the read
@@ -90,6 +107,7 @@ sg_base_red() { local base=${1:?sg_base_red: a base branch is required} sha sn c
   fi
   if [ -z "$have" ]; then
     cr=$(gh_api "repos/$SG_REPO/commits/$sha/check-runs?per_page=100&filter=latest") || { sg_base_unreadable "$base" "$sha" "its check runs are not readable"; return 1; }
+    cr=$(sg_ci_collapse "$sha" "$cr")
     ref=$(sg_ci_refine "$cr") || ref=
     case "$ref" in
       "") sg_base_unreadable "$base" "$sha" "its check runs are not a check-run list"; return 1;;

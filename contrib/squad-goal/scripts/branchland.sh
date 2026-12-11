@@ -339,16 +339,20 @@ while read -r sha br i; do
   [ -n "$br" ] || continue
   case "$br" in fix/*-land-*)
     kept_landed "$br" "$sha" && { bookkeep "$br" "$sha" "The tip ${sha:0:9} was already in $land, so it carries no work of its own." "$i" delete; continue; };; esac
-  cr=$(gh_api "repos/$SG_REPO/commits/$sha/check-runs") || { echo "BRANCHLAND: the checks of $br are not readable: $cr"; continue; }
+  cr=$(gh_api "repos/$SG_REPO/commits/$sha/check-runs?per_page=100") || { echo "BRANCHLAND: the checks of $br are not readable: $cr"; continue; }
+  cr=$(sg_ci_collapse "$sha" "$cr")
   total=$(printf '%s' "$cr" | jq -er '.check_runs|length' 2>/dev/null) || { echo "BRANCHLAND: the checks of $br are not a check-run list"; continue; }
   gate=
   if [ "$total" = 0 ]; then
     [ "${SG_LOCAL_GATE:-yes}" = yes ] || { say wait "$br" "$sha" nocheck "no check run on ${sha:0:9} yet"; continue; }
     gate=1   # zero check runs: CI is off, and the local gate runs once the review approved
   else
-    [ "$(printf '%s' "$cr" | jq -r '[.check_runs[]|select(.status!="completed")]|length')" = 0 ] || { say wait "$br" "$sha" running "the check on ${sha:0:9} is still running"; continue; }
-    bad=$(printf '%s' "$cr" | jq -r '[.check_runs[]|select(.conclusion!="success" and .conclusion!="skipped" and .conclusion!="neutral")|"\(.name) ended \(.conclusion)"]|first // ""')
-    [ -z "$bad" ] || { say wait "$br" "$sha" red "the check on ${sha:0:9} is not green: $bad"; continue; }
+    cls=$(printf '%s' "$cr" | sg_ci_class 2>/dev/null) || cls=
+    case "$cls" in
+      running) say wait "$br" "$sha" running "the check on ${sha:0:9} is still running"; continue;;
+      red) say wait "$br" "$sha" red "the check on ${sha:0:9} is not green: $(printf '%s' "$cr" | sg_ci_bad)"; continue;;
+      unproven) say wait "$br" "$sha" red "the check on ${sha:0:9} is not green: a check measured nothing (cancelled or timed out)"; continue;;
+    esac
   fi
   # The review must have approved this tip as well (#357): branchreview.sh keeps its verdict and the sha it read under the branch key.
   # One parser classifies it (#1376): branchland reads no first-line substring and no --summary count, so a review outside

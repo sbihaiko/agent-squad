@@ -7,7 +7,7 @@ unset SG_SERIAL_HELD   # a gate inside a gate hands the lock name down; this sui
 unset SG_BOARD_VOCAB   # the loop's shipped vocabulary (Closed, not Done) is ambient in a live shell; this suite expects the default
 d=${1:-$(cd "$(dirname "$0")" && pwd)}; T=$(mktemp -d); fail=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fail=1; }
 G=/usr/bin/git; mkdir -p "$T/s" "$T/st/auto" "$T/bin" "$T/co/runs"
-cp "$d/issue_ledger.py" "$d/gate.sh" "$d/caps.sh" "$d/serial.sh" "$d/fast-gate.sh" "$d/base-battery.sh" "$d/branchland.sh" "$d/revformat.py" "$d/workbranches.sh" "$d/ffland.sh" "$d/landstatus.sh" "$d/address.sh" "$d/ghread.py" "$d/ghthrottle.py" "$d/drainpolicy.py" "$d/ghcall.sh" "$d/basecheck.sh" "$d/wave.sh" "$d/columnlimit.sh" "$d/wavepause.py" "$d/child_issues.py" "$d/autohunt.sh" "$T/s/" 2>/dev/null
+cp "$d/issue_ledger.py" "$d/gate.sh" "$d/caps.sh" "$d/serial.sh" "$d/fast-gate.sh" "$d/base-battery.sh" "$d/branchland.sh" "$d/revformat.py" "$d/workbranches.sh" "$d/ffland.sh" "$d/landstatus.sh" "$d/address.sh" "$d/ghread.py" "$d/ghthrottle.py" "$d/drainpolicy.py" "$d/ghcall.sh" "$d/basecheck.sh" "$d/ci_latest.py" "$d/wave.sh" "$d/columnlimit.sh" "$d/wavepause.py" "$d/child_issues.py" "$d/autohunt.sh" "$T/s/" 2>/dev/null
 export SG_SQUAD=$(cd "$d/../../.." && pwd) SQUAD_CAPS_DIR=$T/caps   # a gate takes gate slots (#567): this repository's squad.caps and a throwaway budget
 printf 'export SG_STATE=%s SG_REPO=x/y SG_BASE=%s SG_OWNER=o SG_PROJECT=3 SG_CHECKOUT=%s SG_LAND_REMOTE=%s/origin.git BOARD=%s/board.sh\n' "$T/st" '${SG_BASE:-dev}' "$T/co" "$T" "$T" > "$T/s/env.sh"
 printf '#!/bin/bash\necho "$*" >> "%s/board.log"\n' "$T" > "$T/board.sh"; chmod +x "$T/board.sh"
@@ -27,6 +27,7 @@ case "\$*" in
   *"pulls?per_page"*) echo "\${PRS:-[]}";;
   *"issues(states: OPEN"*) n=\$(for x in \${OPEN:-7}; do printf '{"number":%s,"title":"t","body":"","state":"OPEN"},' "\$x"; done); [ -n "\${LANDBUG:-}" ] && n="\$n{\"number\":\$LANDBUG,\"title\":\"t\",\"body\":\"\",\"state\":\"OPEN\",\"labels\":{\"nodes\":[{\"name\":\"\${LANDBUG_LABEL:-loop-bug:landing}\"}]}},"; echo "{\"data\":{\"repository\":{\"issues\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[\${n%,}]}}}}";;
   *"/actions/runs/"*"/jobs"*) echo '{"total_count":1,"jobs":[{"name":"check (3.11)","status":"completed","conclusion":"failure","steps":[{"name":"Run tests","number":1,"conclusion":"failure"}]}]}';;
+  *"actions/runs?head_sha="*) x=\${RUNS:-}; [ -n "\$x" ] || x='{"workflow_runs":[]}'; echo "\$x";;
   *"/check-runs"*) d=\$(/usr/bin/git -C $T/origin.git rev-parse -q --verify refs/heads/dev); x=\${CHECKS:-{\"check_runs\":[]\}}; case "\$*" in *"/commits/\$d/"*) x=\${BASECHECKS:-\$x};; esac; echo "\$x";;
   *"issues/8/labels"*) [ -z "\${LABELFAIL:-}" ] || exit 1;;
   *"issues/7/comments"*) cat > "$T/comment.body"; echo '{"id":1}';;
@@ -745,5 +746,21 @@ sed 's#/origin.git#/idle.git#' "$T/s/env.keep" > "$T/s/env.sh"
 : > "$T/gh.log"; r=$(bl); mv "$T/s/env.keep" "$T/s/env.sh"
 [ ! -s "$T/gh.log" ] && ok "3146 an idle remote spends no GitHub read" || ko "3146 an idle remote read: $(cat "$T/gh.log")"
 case "$r" in *BRANCHLAND*) ko "3146 an idle pass printed: '$r'";; *) ok "3146 an idle pass lands nothing";; esac
+
+# (#3167) Two dispatches of one workflow. The older dispatch's check failed and the later dispatch's check succeeded at the
+# same sha. GitHub answers both on the commit route and `filter=latest` does not collapse two dispatches, so the pass held
+# the branch on the superseded red (EglantinePS5 #19). It must read the newest dispatch of each workflow and land.
+CR2='{"check_runs":[{"id":10,"name":"check (3.11)","status":"completed","conclusion":"failure","check_suite":{"id":900}},{"id":11,"name":"check (3.11)","status":"completed","conclusion":"success","check_suite":{"id":901}}]}'
+RUNS2='{"workflow_runs":[{"id":700,"workflow_id":11,"check_suite_id":900,"created_at":"2026-12-11T13:00:00Z","status":"completed","conclusion":"failure"},{"id":701,"workflow_id":11,"check_suite_id":901,"created_at":"2026-12-11T15:30:00Z","status":"completed","conclusion":"success"}]}'
+reset
+r=$(CHECKS="$CR2" RUNS="$RUNS2" bl)
+[ "$($O log --format=%s dev | head -1)" = "work (Refs #7)" ] && ok "3167 the newest dispatch of a workflow releases the branch" || ko "3167 the branch was held on a superseded red: '$r'"
+# The newest dispatch still running decides: the pass waits, whatever the older dispatch said.
+RUNS3='{"workflow_runs":[{"id":700,"workflow_id":11,"check_suite_id":900,"created_at":"2026-12-11T13:00:00Z","status":"completed","conclusion":"failure"},{"id":701,"workflow_id":11,"check_suite_id":901,"created_at":"2026-12-11T15:30:00Z","status":"in_progress","conclusion":null}]}'
+CR3='{"check_runs":[{"id":10,"name":"check (3.11)","status":"completed","conclusion":"failure","check_suite":{"id":900}},{"id":11,"name":"check (3.11)","status":"in_progress","conclusion":null,"check_suite":{"id":901}}]}'
+reset
+r=$(CHECKS="$CR3" RUNS="$RUNS3" bl)
+case "$r" in *"still running"*) ok "3167 a newest dispatch in progress holds the branch as running";; *) ko "3167 a running newest dispatch printed: '$r'";; esac
+[ "$($O rev-parse dev)" = "$($O rev-parse main)" ] && ok "3167 a running newest dispatch lands nothing" || ko "3167 the branch landed while its newest dispatch ran"
 
 rm -rf "$T"; exit $fail
