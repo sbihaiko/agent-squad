@@ -22,6 +22,11 @@
       {
         "id": "gpt-6-luna",
         "route": "gateway"
+      },
+      {
+        "id": "nemotron-ultra",
+        "raw": "claude-nemotron-ultra",
+        "route": "gateway"
       }
     ],
     "review": [
@@ -43,8 +48,8 @@
         "route": "cli"
       },
       {
-        "id": "gemini-3.8-flash",
-        "raw": "gemini-3.8-flash-medium",
+        "id": "gemini-4-carbon",
+        "raw": "claude:claude-gemini-4-carbon[1m]",
         "route": "cli"
       },
       {
@@ -63,8 +68,8 @@
       },
       {
         "id": "gemini-4-carbon",
-        "raw": "claude-gemini-4-carbon[1m]",
-        "route": "gateway"
+        "raw": "claude:claude-gemini-4-carbon[1m]",
+        "route": "cli"
       },
       {
         "id": "deepseek-flash",
@@ -81,11 +86,6 @@
       {
         "id": "claude-opus-5-5",
         "raw": "claude:claude-opus-5-5",
-        "route": "cli"
-      },
-      {
-        "id": "gemini-3.8-flash",
-        "raw": "gemini-3.8-flash-medium",
         "route": "cli"
       },
       {
@@ -114,6 +114,11 @@
       {
         "id": "gpt-6-luna",
         "route": "gateway"
+      },
+      {
+        "id": "nemotron-nano",
+        "raw": "claude-nemotron-nano",
+        "route": "gateway"
       }
     ],
     "vision": [
@@ -131,9 +136,15 @@
         "effort": "low"
       },
       {
-        "id": "gpt-5.6-luna",
+        "id": "gpt-6-luna",
         "route": "cli",
-        "effort": "low"
+        "effort": "low",
+        "raw": "claude-gpt-6-luna"
+      },
+      {
+        "id": "nemotron-super",
+        "raw": "claude-nemotron-super",
+        "route": "gateway"
       }
     ],
     "router": [
@@ -146,10 +157,15 @@
         "route": "gateway"
       },
       {
-        "id": "grok-4.5",
-        "raw": "claude-grok-4.5",
+        "id": "grok-4.7",
+        "raw": "claude-grok-4.7",
         "route": "gateway",
         "effort": "low"
+      },
+      {
+        "id": "nemotron-nano",
+        "raw": "claude-nemotron-nano",
+        "route": "gateway"
       }
     ],
     "editorial": [

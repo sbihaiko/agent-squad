@@ -25,7 +25,7 @@ SCHEME = re.compile(
     r"|Gemini \d+(?:\.\d+)? (?:Flash|Pro|Carbon)"
     r"|DeepSeek V\d+(?:\.\d+)? (?:Flash|Pro)"
     r"|Grok \d+(?:\.\d+)?"
-    r"|NVIDIA Nemotron \d+(?:\.\d+)? (?:Nano|Super)"
+    r"|NVIDIA Nemotron \d+(?:\.\d+)? (?:Nano|Super|Ultra)"
     r"|Qwen \d+(?:\.\d+)? (?:Coder )?\d+B)"
     r"(?: [a-z][a-z-]*)?$")
 
