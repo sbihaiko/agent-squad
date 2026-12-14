@@ -5,6 +5,9 @@
 # review pass does (workbranches.sh) and, for each branch whose kept sha is its tip and whose verdict is CHANGES, dispatches one fix
 # run on the same branch: the request is branchfix.sh's text, sent through mkreq.sh and launch.py as every pass sends a run.
 # The fix run pushes a new tip; the review pass reviews it; an APPROVE lets branchland.sh land it.
+# (#3178) A tip the review approved whose latest check runs ended red is a trap for branchland.sh, which only waits: this pass asks
+# GitHub to rerun the failed jobs once per tip, and a red that holds after the rerun gets one CI round (SG_BF_CI, branchfix.sh) under
+# the same once-per-tip marker and the same ADR-0134 stop, its fingerprint the names of the red checks (prefix branchfixci).
 # Once per reviewed tip: auto/branchfix-<key>-<sha9> holds the run id. A launch that starts no run keeps no marker, so the next pass
 # retries the tip; a round that pushes nothing drops its marker too (#2345), because the next tip is never coming, and so does a
 # round that is gone with no verdict and a still record (#2346). The stall rule below bounds those retries.
@@ -133,10 +136,24 @@ while read -r sha br i; do
   case "$held" in *" $i "*) continue;; esac
   key=$(printf '%s' "$br" | tr '/' '_'); s9=${sha:0:9}; f="$SG_STATE/review-$key.md"
   [ "$(cat "$SG_STATE/review-$key.sha" 2>/dev/null)" = "$sha" ] || continue
-  head -1 "$f" 2>/dev/null | grep -q CHANGES || continue
-  # a CHANGES with no Blocking finding (debt only) is an approval: no fix round, as the loop's own passes treat it (revformat.py count)
-  python3 "$here/revformat.py" --summary "$f" 2>/dev/null | grep -q '^blocking=0 ' && continue
   [ -e "$A/branchfix-$key-$s9" ] && continue
+  # A CHANGES review with a Blocking finding gets a review round. A tip the review approved (a CHANGES with debt only is an
+  # approval, as the loop's own passes treat it) gets a CI round when its checks ended red (#3178); any other tip gets none.
+  ci=; pfx=branchfix
+  if ! head -1 "$f" 2>/dev/null | grep -q CHANGES || python3 "$here/revformat.py" --summary "$f" 2>/dev/null | grep -q '^blocking=0 '; then
+    cls=$(python3 "$here/revformat.py" --classify "$f" "$SG_STATE/review-$key.sha" "$sha" 2>/dev/null)
+    [ "$cls" = malformed ] && cls=$(python3 "$here/revformat.py" --classify "$f" "$SG_STATE/review-$key.sha" "$sha" --fix-round 2>/dev/null)
+    case "$cls" in approves|changes) ;; *) continue;; esac
+    # Only the latest run of each check counts (an older red beside a newer green is a flake that a rerun fixed). A check still
+    # running, a read that fails and a tip with no red start nothing.
+    cr=$(gh_api "repos/$SG_REPO/commits/$sha/check-runs?per_page=100&filter=all" 2>/dev/null) || continue
+    red=$(printf '%s' "$cr" | jq -r '(.check_runs // []) | group_by(.name) | map(max_by([(.started_at // ""), .id])) as $l
+      | if any($l[]; .status != "completed") then empty else
+        $l[] | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral")
+        | "\(.id)\t\(.name)\t\(.conclusion)\t\(.details_url // "")" end' 2>/dev/null)
+    [ -n "$red" ] || continue
+    ci=$(printf '%s\n' "$red" | awk -F'\t' '{print "- " $2 " ended " $3 ": " $4}'); pfx=branchfixci
+  fi
   if [ -n "$hherr" ]; then
     [ -e "$A/branchfix-skip-hold-$key-unread" ] || { echo "BRANCHFIX SKIP $br: the hand holds could not be read, no fix round starts"; : > "$A/branchfix-skip-hold-$key-unread"; }
     continue
@@ -168,10 +185,28 @@ while read -r sha br i; do
       tmp=$(mktemp "$SG_STATE/.review-$key.XXXXXX"); KREF=$kref NREF=$nref python3 -c 'import os,sys; s=open(sys.argv[1]).read(); open(sys.argv[2],"w").write(s.replace(os.environ["KREF"], os.environ["NREF"]))' "$f" "$tmp" && mv "$tmp" "$f"
       rm -f "$tmp"; echo "BRANCHFIX $br: the remote has no $kref, so the rebase round is on $nref"
     fi;; esac
-  fp=$(python3 "$here/revformat.py" --fingerprint "$f"); same=$(python3 "$here/revformat.py" --stall "$A" branchfix "$key" "$fp")
+  # (#3178) The first red of a tip asks GitHub to run the failed jobs again, once per tip: an infra flake (an apt mirror that
+  # answers 403) goes green on the rerun, and no fix round is spent on it. auto/branchfix-cirerun-<key>-<sha9> keeps the ids of the
+  # red check runs it saw; a round starts only when a newer run of a red check ended red as well.
+  if [ -n "$ci" ]; then
+    rr="$A/branchfix-cirerun-$key-$s9"; ids=$(printf '%s\n' "$red" | cut -f1 | sort)
+    if [ ! -e "$rr" ]; then
+      runs=$(printf '%s\n' "$red" | cut -f4 | sed -n 's|.*/actions/runs/\([0-9][0-9]*\).*|\1|p' | sort -u)
+      if [ -n "$runs" ]; then
+        ok=1; for rn in $runs; do gh_send --method POST "repos/$SG_REPO/actions/runs/$rn/rerun-failed-jobs" > /dev/null 2>&1 || ok=; done
+        [ -n "$ok" ] || { echo "BRANCHFIX CI $br @ $s9: the rerun of run(s) $(echo $runs) was refused; the next pass retries"; continue; }
+        printf '%s\n' "$ids" > "$rr"; echo "BRANCHFIX CI RERUN $br @ $s9 (issue #$i): red after review approval; reran the failed jobs of run(s) $(echo $runs)"; continue
+      fi
+      printf '%s\n' "$ids" > "$rr"   # a red with no Actions run to rerun goes straight to its round
+    elif [ -z "$(comm -13 "$rr" <(printf '%s\n' "$ids"))" ]; then continue   # no newer red run yet: the rerun is still to come
+    fi
+    fp=$(printf '%s\n' "$red" | cut -f2 | sort -u | tr '\n' ' ')
+  else fp=$(python3 "$here/revformat.py" --fingerprint "$f"); fi
+  same=$(python3 "$here/revformat.py" --stall "$A" "$pfx" "$key" "$fp")
   if [ "$same" -ge "$cap" ]; then
     [ "$(cat "$A/branchfix-stop-$key" 2>/dev/null)" = "$fp" ] && continue
-    printf 'Status update — branch %s @ %s is stalled: %s fix rounds left the same review findings, so the loop stopped its fix rounds (ADR-0134). The card is frozen for the owner (frozen:owner). A push with other findings restarts the rounds.\n' "$br" "$s9" "$same" > "$(sg_cq_status "$i" "branchfix$$")"
+    what="review findings"; [ -n "$ci" ] && what="red CI checks"
+    printf 'Status update — branch %s @ %s is stalled: %s fix rounds left the same %s, so the loop stopped its fix rounds (ADR-0134). The card is frozen for the owner (frozen:owner). A push with other findings restarts the rounds.\n' "$br" "$s9" "$same" "$what" > "$(sg_cq_status "$i" "branchfix$$")"
     o=$(gh_send --method POST "repos/$SG_REPO/issues/$i/labels" -f "labels[]=frozen:owner") \
       || { echo "BRANCHFIX STOP $br: the label write failed, the next pass retries: $o"; continue; }
     echo "$fp" > "$A/branchfix-stop-$key"
@@ -179,7 +214,7 @@ while read -r sha br i; do
   fi
   b=$(mktemp)
   { echo "IMPORTANT: your first and only action is to return the \"spawns\" list in your final output, one entry for the child below; ending the turn without that list fails the run. No tool call makes a child: the run reads the list. The child's spend: $(bash "$here/envelope-spend.sh" 2>/dev/null)."
-    bash "$here/branchfix.sh" "$br" "$i"; } > "$b"
+    SG_BF_CI="$ci" bash "$here/branchfix.sh" "$br" "$i"; } > "$b"
   done=$((done+1))
   if ! req=$(bash "$here/mkreq.sh" "auto-branchfix-$key-$s9" "$b"); then rm -f "$b"; echo "BRANCHFIX $br @ $s9 refused by mkreq.sh; the next pass retries" >&2; continue; fi
   rm -f "$b"
@@ -195,9 +230,9 @@ while read -r sha br i; do
   [ -n "$run" ] || { echo "BRANCHFIX $br @ $s9: launch.py printed no run id, so no fix run started; the next pass retries" >&2; continue; }
   /usr/bin/git -C "$SG_CHECKOUT" checkout -q -- docs/squad/workflows/dynamic.graph.json 2>/dev/null   # launch.py renames the graph root in place
   # The push marker goes first (#1960): branchland reads a dispatch marker with no push marker as a round that ended.
-  echo "$br $sha" > "$A/branchfix-push-$run"; echo "$run" > "$A/branchfix-$key-$s9";python3 "$here/revformat.py" --record-stall "$A" branchfix "$key" "$fp" "$same"; rm -f "$A/branchfix-stop-$key"
+  echo "$br $sha" > "$A/branchfix-push-$run"; echo "$run" > "$A/branchfix-$key-$s9";python3 "$here/revformat.py" --record-stall "$A" "$pfx" "$key" "$fp" "$same"; rm -f "$A/branchfix-stop-$key"
   find "$A" -maxdepth 1 -name "branchfix-$key-?????????" ! -name "*-$s9" -delete 2>/dev/null
-  echo "BRANCHFIX $br @ $s9 (issue #$i): fix round dispatched ($same failed rounds with no change before it) -> $run"
+  echo "BRANCHFIX $br @ $s9 (issue #$i): ${ci:+CI }fix round dispatched ($same failed rounds with no change before it) -> $run"
 done <<EOT
 $wb_list
 EOT

@@ -42,6 +42,7 @@ case "\$a" in
   *"pulls?per_page"*) echo "\${PRS:-[]}";;
   *"issues(states: OPEN"*) n=\$(for x in \${OPEN:-7 8 9}; do l=; for p in \${LABELED:-}; do [ "\${p%%=*}" = "\$x" ] && l="{\\"name\\":\\"\${p#*=}\\"}"; done; printf '{"number":%s,"title":"t","body":"","state":"OPEN","labels":{"nodes":[%s]}},' "\$x" "\$l"; done); echo "{\"data\":{\"repository\":{\"issues\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[\${n%,}]}}}}";;
   *"/labels"*) echo '[{"name":"frozen:owner"}]';;
+  *"/check-runs"*) x=\${CHECKS:-{\"check_runs\":[]\}}; echo "\$x";;
   *) echo '{}';;
 esac
 J
@@ -399,4 +400,47 @@ $G clone -q --bare "$T/co" "$T/idle.git" 2>/dev/null
 : > "$T/gh.log"; r=$(SG_LAND_REMOTE=$T/idle.git fp)
 [ ! -s "$T/gh.log" ] && ok "3146 an idle remote spends no GitHub read" || ko "3146 an idle remote read: $(cat "$T/gh.log")"
 case "$r" in *"fix round"*) ko "3146 an idle pass dispatched: '$r'";; *) ok "3146 an idle pass dispatches nothing";; esac
+# (#3178) An approved tip whose latest check ended red: the pass first asks GitHub to run the failed jobs again, once per tip
+# (an infra flake, such as an apt mirror that answers 403, goes green on the rerun). A red that holds after the rerun gets one
+# fix round, once per tip, whose request names the check, its Actions run and its job. A running check, a green latest run
+# and an approved tip with no red get nothing. The same red checks after two rounds stop the rounds (ADR-0134).
+ck() {   # ck <name> <conclusion> <run> <job> <started> [status]: one check-run object
+  printf '{"id":%s,"name":"%s","status":"%s","conclusion":%s,"started_at":"%s","details_url":"https://github.com/x/y/actions/runs/%s/job/%s"}' \
+    "$4" "$1" "${6:-completed}" "$( [ "$2" = null ] && echo null || echo "\"$2\"")" "$5" "$3" "$4"; }
+cks() { local IFS=,; echo "{\"check_runs\":[$*]}"; }
+apr() { local k; k=$(printf '%s' "$1" | tr / _); printf 'VERDICT: APPROVE\n' > "$T/st/review-$k.md"; $O rev-parse "$1" > "$T/st/review-$k.sha"; }   # a well-formed approval at the tip
+ci() { n=$(cat "$T/launch.log" 2>/dev/null | /usr/bin/grep -c "work branch $1 "); echo "$n"; }
+: > "$T/launch.log"; push fix/70-ci; apr fix/70-ci
+C1=$(cks "$(ck build success 501 1 2026-12-14T07:00:00Z)" "$(ck host-tests failure 501 2 2026-12-14T07:00:00Z)")
+: > "$T/gh.log"; r=$(OPEN="70" CHECKS="$C1" fp)
+[ "$(ci fix/70-ci)" = 0 ] && ok "3178 a first red on an approved tip starts no fix round" || ko "3178 the first red dispatched: '$r'"
+/usr/bin/grep -q "actions/runs/501/rerun-failed-jobs" "$T/gh.log" && ok "3178 the first red asks for a rerun of the failed jobs of its run" || ko "3178 no rerun asked: '$r' $(cat "$T/gh.log")"
+case "$r" in *"BRANCHFIX CI RERUN fix/70-ci"*) ok "3178 the rerun is said";; *) ko "3178 no rerun line: '$r'";; esac
+: > "$T/gh.log"; r=$(OPEN="70" CHECKS="$C1" fp)
+! /usr/bin/grep -q "rerun-failed-jobs" "$T/gh.log" && [ "$(ci fix/70-ci)" = 0 ] && ok "3178 the same red before the rerun ends asks nothing again" || ko "3178 the rerun was asked twice or dispatched: '$r'"
+C2=$(cks "$(ck build success 501 1 2026-12-14T07:00:00Z)" "$(ck host-tests failure 501 2 2026-12-14T07:00:00Z)" "$(ck host-tests null 601 3 2026-12-14T08:00:00Z in_progress)")
+r=$(OPEN="70" CHECKS="$C2" fp)
+[ "$(ci fix/70-ci)" = 0 ] && ok "3178 a running rerun dispatches nothing" || ko "3178 a running check dispatched: '$r'"
+C3=$(cks "$(ck build success 501 1 2026-12-14T07:00:00Z)" "$(ck host-tests failure 501 2 2026-12-14T07:00:00Z)" "$(ck host-tests failure 601 3 2026-12-14T08:00:00Z)")
+r=$(OPEN="70" CHECKS="$C3" fp)
+[ "$(ci fix/70-ci)" = 1 ] && ok "3178 a red that holds after the rerun dispatches one fix round" || ko "3178 the held red dispatched $(ci fix/70-ci): '$r'"
+q=$(/usr/bin/grep "work branch fix/70-ci " "$T/launch.log" | tail -1)
+case "$q" in *"host-tests"*"actions/runs/601"*"job/3"*) ok "3178 the request names the red check, its run and its job";; *) ko "3178 the request: '$q'";; esac
+case "$q" in *"CUT FROM: fix/70-ci"*) ok "3178 the round is cut from the work branch";; *) ko "3178 no CUT FROM: '$q'";; esac
+r=$(OPEN="70" CHECKS="$C3" fp)
+[ "$(ci fix/70-ci)" = 1 ] && ok "3178 the same red tip is dispatched once" || ko "3178 the red tip was dispatched again: '$r'"
+: > "$T/launch.log"; push fix/71-ci; apr fix/71-ci
+C4=$(cks "$(ck host-tests failure 701 4 2026-12-14T07:00:00Z)" "$(ck host-tests success 702 5 2026-12-14T08:00:00Z)")
+: > "$T/gh.log"; r=$(OPEN="71" CHECKS="$C4" fp)
+[ "$(ci fix/71-ci)" = 0 ] && ! /usr/bin/grep -q rerun-failed-jobs "$T/gh.log" && ok "3178 a newer green run of the check asks nothing" || ko "3178 an older red beside a newer green acted: '$r'"
+: > "$T/launch.log"; push fix/72-ci; rev fix/72-ci CHANGES "a.sh:1 a finding"
+r=$(OPEN="72" CHECKS="$C1" fp)
+q=$(/usr/bin/grep "work branch fix/72-ci " "$T/launch.log" | tail -1)
+[ "$(ci fix/72-ci)" = 1 ] && case "$q" in *"a.sh:1 a finding"*) true;; *) false;; esac && ok "3178 a CHANGES tip keeps its review round, never a CI round" || ko "3178 a CHANGES tip: '$q' '$r'"
+# the stop: the same red checks at two new tips, each after its rerun, stop the rounds and freeze the card once
+: > "$T/launch.log"; push fix/73-ci; o=
+for k in 1 2 3 4; do push fix/73-ci; apr fix/73-ci
+  o+=$(OPEN="73" CHECKS="$C1" fp)$'\n'; o+=$(OPEN="73" CHECKS="$C3" fp)$'\n'; done
+[ "$(ci fix/73-ci)" = 2 ] && ok "3178 after two CI rounds with the same red checks the rounds stop" || ko "3178 unchanged red dispatched $(ci fix/73-ci): '$o'"
+[ "$(printf '%s' "$o" | /usr/bin/grep -c '^BRANCHFIX STOP fix/73-ci')" = 1 ] && ok "3178 the CI stop is said once" || ko "3178 CI stop lines: '$o'"
 exit $fail

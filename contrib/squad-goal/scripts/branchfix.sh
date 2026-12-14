@@ -6,7 +6,8 @@
 # Its problems are the findings of the latest review of the tip (review-<key>.md); a review that approved asks for nothing.
 . "$(dirname "$0")/env.sh"; repo=$SG_REPO; [ "$#" = 3 ] && { repo=$1; shift; }
 br=$1 iss=$2; key=$(printf '%s' "$br" | tr / _); f="$SG_STATE/review-$key.md"
-head -1 "$f" 2>/dev/null | grep -q CHANGES || exit 0
+# (#3178) SG_BF_CI names the red checks of an approved tip: the round repairs the CI, not a review.
+[ -n "${SG_BF_CI:-}" ] || head -1 "$f" 2>/dev/null | grep -q CHANGES || exit 0
 # The kept marker names the ref the round rebases on (#1344): the branch name alone proves nothing, so a hand-made
 # fix/*-rebase-* branch takes the ordinary round.
 # (#2571) A marker with `salvage <tip> <base>` lines asks the round of its last tip only: a later head gets the ordinary round.
@@ -17,5 +18,10 @@ echo "One child, a FIX RUN on the work branch $br for GitHub issue #$iss (repo $
 # (#2350) The one base the round names: launch.py cuts the run worktree from this branch's tip, on its own branch squad/<run>/...
 # (#2864), so the child's head is a fast-forward of the work branch. The request sends the child to no other base, or it is not.
 echo "CUT FROM: $br"
-echo; echo "[review] The latest automated review of the branch says VERDICT: CHANGES. Address every finding (fix it, or say why it is wrong, with file:line evidence):"
-tail -n +2 "$f"
+if [ -n "${SG_BF_CI:-}" ]; then
+  echo; echo "[ci] The review approved this tip, but its CI checks ended red, and a rerun of the failed jobs ended red again. Read each failed job's log (gh run view <run> --log-failed), find the cause, and fix it in the code or the test; never delete or skip a test to make it pass. The red checks (name, conclusion, Actions run, job):"
+  printf '%s\n' "$SG_BF_CI"
+else
+  echo; echo "[review] The latest automated review of the branch says VERDICT: CHANGES. Address every finding (fix it, or say why it is wrong, with file:line evidence):"
+  tail -n +2 "$f"
+fi
