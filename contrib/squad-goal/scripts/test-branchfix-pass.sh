@@ -43,6 +43,7 @@ case "\$a" in
   *"issues(states: OPEN"*) n=\$(for x in \${OPEN:-7 8 9}; do l=; for p in \${LABELED:-}; do [ "\${p%%=*}" = "\$x" ] && l="{\\"name\\":\\"\${p#*=}\\"}"; done; printf '{"number":%s,"title":"t","body":"","state":"OPEN","labels":{"nodes":[%s]}},' "\$x" "\$l"; done); echo "{\"data\":{\"repository\":{\"issues\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[\${n%,}]}}}}";;
   *"/labels"*) echo '[{"name":"frozen:owner"}]';;
   *"/check-runs"*) x=\${CHECKS:-{\"check_runs\":[]\}}; echo "\$x";;
+  *"rerun-failed-jobs"*) for rn in \${REFUSE_RUNS:-}; do case "\$a" in *"/runs/\$rn/rerun"*) echo '{"message":"Forbidden"}'; exit 1;; esac; done; echo '{}';;
   *) echo '{}';;
 esac
 J
@@ -443,4 +444,27 @@ for k in 1 2 3 4; do push fix/73-ci; apr fix/73-ci
   o+=$(OPEN="73" CHECKS="$C1" fp)$'\n'; o+=$(OPEN="73" CHECKS="$C3" fp)$'\n'; done
 [ "$(ci fix/73-ci)" = 2 ] && ok "3178 after two CI rounds with the same red checks the rounds stop" || ko "3178 unchanged red dispatched $(ci fix/73-ci): '$o'"
 [ "$(printf '%s' "$o" | /usr/bin/grep -c '^BRANCHFIX STOP fix/73-ci')" = 1 ] && ok "3178 the CI stop is said once" || ko "3178 CI stop lines: '$o'"
+# (#3178 review) A rerun the API refuses (403, an expired run) is retried a bounded number of passes, then the round starts.
+: > "$T/launch.log"; push fix/74-ci; apr fix/74-ci
+C5=$(cks "$(ck host-tests failure 801 6 2026-12-14T07:00:00Z)")
+o=; for k in 1 2 3 4; do o+=$(OPEN="74" CHECKS="$C5" REFUSE_RUNS="801" SG_BF_RERUN_TRIES=3 fp)$'\n'; done
+[ "$(ci fix/74-ci)" = 1 ] && ok "3178 a rerun refused three times goes to one fix round" || ko "3178 refused reruns dispatched $(ci fix/74-ci): '$o'"
+# Two red runs, one rerun accepted and one refused: the accepted run is asked once, never on every pass.
+: > "$T/launch.log"; push fix/75-ci; apr fix/75-ci
+C6=$(cks "$(ck host-tests failure 901 7 2026-12-14T07:00:00Z)" "$(ck vulkan failure 902 8 2026-12-14T07:00:00Z)")
+: > "$T/gh.log"; for k in 1 2 3; do OPEN="75" CHECKS="$C6" REFUSE_RUNS="902" fp > /dev/null; done
+[ "$(/usr/bin/grep -c 'runs/901/rerun-failed-jobs' "$T/gh.log")" = 1 ] && ok "3178 an accepted rerun beside a refused one is asked once" || ko "3178 run 901 rerun asked $(/usr/bin/grep -c 'runs/901/rerun-failed-jobs' "$T/gh.log") times"
+# A rerun that never produces a new run of the check: past the wait, one line and the round.
+: > "$T/launch.log"; push fix/76-ci; apr fix/76-ci
+C7=$(cks "$(ck host-tests failure 1001 9 2026-12-14T07:00:00Z)")
+OPEN="76" CHECKS="$C7" fp > /dev/null
+r=$(OPEN="76" CHECKS="$C7" SG_BF_RERUN_WAIT=0 fp)
+[ "$(ci fix/76-ci)" = 1 ] && case "$r" in *"no new run"*) true;; *) false;; esac && ok "3178 a rerun with no new run goes to the round past the wait, and says so" || ko "3178 a silent rerun: $(ci fix/76-ci) '$r'"
+# A check that turns red after the first rerun gets its own rerun, not a round.
+: > "$T/launch.log"; push fix/77-ci; apr fix/77-ci
+C8=$(cks "$(ck host-tests failure 1101 10 2026-12-14T07:00:00Z)" "$(ck vulkan success 1102 11 2026-12-14T07:00:00Z)")
+OPEN="77" CHECKS="$C8" fp > /dev/null
+C9=$(cks "$(ck host-tests success 1103 12 2026-12-14T08:00:00Z)" "$(ck vulkan failure 1104 13 2026-12-14T08:00:00Z)")
+: > "$T/gh.log"; r=$(OPEN="77" CHECKS="$C9" fp)
+[ "$(ci fix/77-ci)" = 0 ] && /usr/bin/grep -q 'runs/1104/rerun-failed-jobs' "$T/gh.log" && ok "3178 a check red for the first time after a rerun gets its own rerun" || ko "3178 a later red check: $(ci fix/77-ci) '$r'"
 exit $fail
