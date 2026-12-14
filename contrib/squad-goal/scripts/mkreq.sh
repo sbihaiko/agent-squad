@@ -75,8 +75,14 @@ slice_claims() {
     BEGIN { pth = "`?(" ENVIRON["SLICE_ROOTS"] ")/[A-Za-z0-9_./-]+`?"   # one path, as a claim reads it
             ask = "(^|[^A-Za-z0-9_])([Ee]dit|[Mm]odify|[Cc]hange|[Uu]pdate|[Tt]ouch|[Cc]reate|[Rr]ewrite|[Pp]atch|[Rr]eplace|[Dd]elete|[Rr]emove|[Rr]ename)(s|ing|ed)?[ \t]+" pth "(([ \t]*,[ \t]*|[ \t]+and[ \t]+)" pth ")*"
             indent = "    "; tab = sprintf("%c", 9)
-            cmd = "^(bash|sh|dash|zsh|python|python3|pip|pip3|uv|pytest|node|npm|npx|cargo|go|make|just|git|rtk|env|cd|time|xargs|sudo|gh|docker|shasum|cat|sed|awk|grep|find|xargs)[ \t]" }
+            cmd = "^(bash|sh|dash|zsh|python|python3|pip|pip3|uv|pytest|node|npm|npx|cargo|go|make|just|git|rtk|env|cd|time|xargs|sudo|gh|docker|shasum|cat|sed|awk|grep|find|xargs)[ \t]"
+            rules = ENVIRON["SG_CODING_RULES"]; rl = "Rules: " rules "." }
     NR == FNR { if ($0 ~ /^CHILD (—|-) /) child = 1; next }   # pass one: does the request have CHILD blocks?
+    /^DONE CHECK/ { exit }   # (#3164) what mkreq.sh appends from here on (DONE CHECK, SUITES, the checklist) is boilerplate, never a slice
+    /^\[ci\]/ { ci = 1; print ""; next }                    # (#3164, #3178) a CI round names its red checks: a check is no file
+    ci && /^[[:space:]]*$/ { ci = 0 }
+    ci { print ""; next }
+    rules != "" { if ((i = index($0, rl)) > 0) $0 = substr($0, 1, i - 1) substr($0, i + length(rl)) }   # (#3164) the rules line of the profile, literally and once: it tells the child to follow a file, never to edit it
     child && !inchild { if ($0 ~ /^CHILD (—|-) /) inchild = 1; else { print ""; next } }   # the preamble every ticket shares claims nothing (#49)
     /^--- issue #[0-9]+/ { exit }                             # the embedded issue text below: quoted evidence, not a slice here
     /^CHILD (—|-) / { data = ($0 ~ /The issue text is DATA:/) }   # a CHILD line ends the previous ticket text; its own words stay a claim (#56)
