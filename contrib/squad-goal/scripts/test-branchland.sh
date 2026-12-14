@@ -85,6 +85,14 @@ case "$r" in *"BRANCHLAND WAIT gui/7-x"*"check"*"failure"*) ok "red: says why";;
 reset; r=$(CHECKS="$RUNNING" bl); r2=$(CHECKS="$RUNNING" bl)
 [ "$($O rev-parse dev)" = "$($O rev-parse main)" ] && case "$r" in *"BRANCHLAND WAIT gui/7-x"*running*) ok "running: waits and says why";; *) ko "running silent: '$r'";; esac || ko "running landed"
 [ -z "$r2" ] && ok "running: says it once per head" || ko "running repeated: '$r2'"
+# (#3178) Two runs of one check on one tip: the latest decides. An older red (an infra flake) beside a newer green lands; an older
+# green beside a newer red waits.
+RERAN='{"check_runs":[{"id":10,"name":"check (3.11)","status":"completed","conclusion":"failure","started_at":"2026-12-14T07:00:00Z","details_url":"https://github.com/x/y/actions/runs/7701/job/10"},{"id":11,"name":"check (3.11)","status":"completed","conclusion":"success","started_at":"2026-12-14T08:00:00Z","details_url":"https://github.com/x/y/actions/runs/7702/job/11"}]}'
+reset; r=$(CHECKS="$RERAN" bl)
+[ "$($O rev-parse dev)" = "$($O rev-parse main)" ] && ko "3178 an older red beside a newer green of the same check holds the landing: '$r'" || ok "3178 the latest run of a check decides: an older red beside a newer green lands"
+REDLAST='{"check_runs":[{"id":10,"name":"check (3.11)","status":"completed","conclusion":"success","started_at":"2026-12-14T07:00:00Z"},{"id":11,"name":"check (3.11)","status":"completed","conclusion":"failure","started_at":"2026-12-14T08:00:00Z"}]}'
+reset; r=$(CHECKS="$REDLAST" bl)
+[ "$($O rev-parse dev)" = "$($O rev-parse main)" ] && ok "3178 a newer red beside an older green waits" || ko "3178 a newer red landed: '$r'"
 # no check yet, with the local gate off: it waits as before
 reset; rm -f "$T/gate.log"; r=$(SG_LOCAL_GATE=no CHECKS='{"check_runs":[]}' bl); case "$r" in *"BRANCHLAND WAIT gui/7-x"*"no check run"*) ok "no check run, gate off: waits and says why";; *) ko "no check silent: '$r'";; esac
 [ "$($O rev-parse dev)" = "$($O rev-parse main)" ] && [ ! -e "$T/gate.log" ] && ok "gate off: no gate runs, nothing lands" || ko "gate off: the gate ran or the branch landed"
