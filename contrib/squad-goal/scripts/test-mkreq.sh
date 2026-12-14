@@ -298,5 +298,32 @@ if /usr/bin/grep -q 'ci_shards.py' "$rq" && /usr/bin/grep -q 'measure_shell_suit
 else
   ko "22 the request names no shard entry or no measured-line command: $(/usr/bin/grep -c 'ci_shards.py' "$rq") shard, $(/usr/bin/grep -c 'measure_shell_suites.py' "$rq") measure"
 fi
+# 3164. Boilerplate is not a slice claim. A fork fix request (no CHILD block) carries the profile's rules line and, once built,
+# the DONE CHECK and checklist text; neither names a file the request edits.
+# 3164a: the checklist text appended to a queued request claims nothing, so a body that edits tests/ci_shards.py is free.
+printf 'IMPORTANT: your first and only action is X\nFix the pass in scripts/holder3164.py\n' > "$T/h3164.body"; run h3164 || ko "3164 holder: $(cat "$T/h3164.err")"
+/usr/bin/grep -q 'tests/ci_shards.py' "$R/h3164.txt" || ko "3164 the built request carries no checklist path to test with"
+printf 'IMPORTANT: your first and only action is X\nEdit tests/ci_shards.py\n' > "$T/c3164.body"; run c3164 && ok "3164 the checklist text of a queued request claims no file" || ko "3164 the checklist claimed: $(cat "$T/c3164.err")"
+# 3164b: the rules line, literally, claims nothing; two fix bodies that carry it do not refuse each other.
+RL='follow docs/BUILDING3164.md and the surrounding Eden style'
+printf 'IMPORTANT: your first and only action is X\nOne child. Keep "Refs #1". Rules: %s.\nFix scripts/r1.py\n' "$RL" > "$T/r1.body"
+printf 'IMPORTANT: your first and only action is X\nOne child. Keep "Refs #2". Rules: %s.\nFix scripts/r2.py\n' "$RL" > "$T/r2.body"
+SG_CODING_RULES="$RL" bash "$S/mkreq.sh" r1 "$T/r1.body" >/dev/null 2>"$T/r1.err" || ko "3164 r1: $(cat "$T/r1.err")"
+SG_CODING_RULES="$RL" bash "$S/mkreq.sh" r2 "$T/r2.body" >/dev/null 2>"$T/r2.err" && ok "3164 the rules line is not a claim" || ko "3164 the rules line claimed: $(cat "$T/r2.err")"
+[ "$(SG_CODING_RULES="$RL" bash "$S/mkreq.sh" --paths "$T/r1.body" 2>/dev/null)" = scripts/r1.py ] && ok "3164 --paths agrees with the guard" || ko "3164 --paths: $(SG_CODING_RULES="$RL" bash "$S/mkreq.sh" --paths "$T/r1.body" 2>&1 | tr '\n' ' ')"
+# 3164c: a short rules text never cuts a real claim apart.
+printf 'IMPORTANT: your first and only action is X\nRules: rules.\nEdit scripts/rules.py\n' > "$T/s3164.body"
+[ "$(SG_CODING_RULES=rules bash "$S/mkreq.sh" --paths "$T/s3164.body" 2>/dev/null)" = scripts/rules.py ] && ok "3164 a short rules text leaves a real claim whole" || ko "3164 short rules: $(SG_CODING_RULES=rules bash "$S/mkreq.sh" --paths "$T/s3164.body" 2>&1 | tr '\n' ' ')"
+# 3164d: an empty rules text changes nothing.
+printf 'IMPORTANT: your first and only action is X\nRules: .\nEdit scripts/empty3164.py\n' > "$T/e3164.body"
+[ "$(SG_CODING_RULES= bash "$S/mkreq.sh" --paths "$T/e3164.body" 2>/dev/null)" = scripts/empty3164.py ] && ok "3164 an empty rules text is a no-op" || ko "3164 empty rules: $(SG_CODING_RULES= bash "$S/mkreq.sh" --paths "$T/e3164.body" 2>&1 | tr '\n' ' ')"
+# 3164e: a profile reworded while a request is queued: the incoming body decides, so the new rules line claims nothing.
+printf 'IMPORTANT: your first and only action is X\nRules: old docs/OLD3164.md text.\nFix scripts/o1.py\n' > "$T/o1.body"
+SG_CODING_RULES='old docs/OLD3164.md text' bash "$S/mkreq.sh" o1 "$T/o1.body" >/dev/null 2>"$T/o1.err" || ko "3164 o1: $(cat "$T/o1.err")"
+printf 'IMPORTANT: your first and only action is X\nRules: new docs/NEW3164.md text.\nFix scripts/o2.py\n' > "$T/o2.body"
+SG_CODING_RULES='new docs/NEW3164.md text' bash "$S/mkreq.sh" o2 "$T/o2.body" >/dev/null 2>"$T/o2.err" && ok "3164 a reworded profile: the incoming request decides" || ko "3164 reworded: $(cat "$T/o2.err")"
+# 3164f (#3178): the [ci] lines of a CI fix round name checks and runs, never files, even a check named like a path.
+printf 'IMPORTANT: your first and only action is X\nFix scripts/ci3164.py\n\n[ci] The red checks (name, conclusion, Actions run, job):\n- tests/linux ended failure: https://github.com/x/y/actions/runs/1/job/2\n' > "$T/k3164.body"
+[ "$(bash "$S/mkreq.sh" --paths "$T/k3164.body" 2>/dev/null)" = scripts/ci3164.py ] && ok "3164 a [ci] check line is not a claim" || ko "3164 [ci] line: $(bash "$S/mkreq.sh" --paths "$T/k3164.body" 2>&1 | tr '\n' ' ')"
 [ $fail = 0 ] && printf 'TDD GREEN\n' || printf 'TDD RED\n'
 cat "$log"; rm -rf "$T"; exit $fail

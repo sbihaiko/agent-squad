@@ -93,6 +93,11 @@ reset; r=$(BASECHECKS="$GREEN" CHECKS="$RERAN" bl)
 REDLAST='{"check_runs":[{"id":10,"name":"check (3.11)","status":"completed","conclusion":"success","started_at":"2026-12-14T07:00:00Z"},{"id":11,"name":"check (3.11)","status":"completed","conclusion":"failure","started_at":"2026-12-14T08:00:00Z"}]}'
 reset; r=$(BASECHECKS="$GREEN" CHECKS="$REDLAST" bl)
 [ "$($O rev-parse dev)" = "$($O rev-parse main)" ] && ok "3178 a newer red beside an older green waits" || ko "3178 a newer red landed: '$r'"
+# (#3178 review) Two apps can name a check alike: a newer green "build" of another app must not hide an older red "build" of
+# GitHub Actions. The latest run counts per app and name.
+TWOAPPS='{"check_runs":[{"id":10,"name":"build","app":{"id":15368},"status":"completed","conclusion":"failure","started_at":"2026-12-14T07:00:00Z"},{"id":11,"name":"build","app":{"id":999},"status":"completed","conclusion":"success","started_at":"2026-12-14T08:00:00Z"}]}'
+reset; r=$(BASECHECKS="$GREEN" CHECKS="$TWOAPPS" bl)
+[ "$($O rev-parse dev)" = "$($O rev-parse main)" ] && ok "3178 a newer green of another app does not hide an older red check" || ko "3178 another app's green landed a red tip: '$r'"
 # no check yet, with the local gate off: it waits as before
 reset; rm -f "$T/gate.log"; r=$(SG_LOCAL_GATE=no CHECKS='{"check_runs":[]}' bl); case "$r" in *"BRANCHLAND WAIT gui/7-x"*"no check run"*) ok "no check run, gate off: waits and says why";; *) ko "no check silent: '$r'";; esac
 [ "$($O rev-parse dev)" = "$($O rev-parse main)" ] && [ ! -e "$T/gate.log" ] && ok "gate off: no gate runs, nothing lands" || ko "gate off: the gate ran or the branch landed"
