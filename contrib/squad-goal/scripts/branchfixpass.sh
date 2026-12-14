@@ -147,10 +147,10 @@ while read -r sha br i; do
     # Only the latest run of each check counts (an older red beside a newer green is a flake that a rerun fixed). A check still
     # running, a read that fails and a tip with no red start nothing.
     cr=$(gh_api "repos/$SG_REPO/commits/$sha/check-runs?per_page=100&filter=all" 2>/dev/null) || continue
-    red=$(printf '%s' "$cr" | jq -r '(.check_runs // []) | group_by(.name) | map(max_by([(.started_at // ""), .id])) as $l
+    red=$(printf '%s' "$cr" | jq -r '(.check_runs // []) | group_by([(.app.id // 0), .name]) | map(max_by([(.started_at // ""), .id])) as $l
       | if any($l[]; .status != "completed") then empty else
         $l[] | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral")
-        | "\(.id)\t\(.name)\t\(.conclusion)\t\(.details_url // "")" end' 2>/dev/null)
+        | "\(.id)\t\(.name)\t\(.conclusion)\t\(.details_url // "")\t\(.app.id // 0)/\(.name)" end' 2>/dev/null)
     [ -n "$red" ] || continue
     ci=$(printf '%s\n' "$red" | awk -F'\t' '{print "- " $2 " ended " $3 ": " $4}'); pfx=branchfixci
   fi
@@ -186,19 +186,34 @@ while read -r sha br i; do
       rm -f "$tmp"; echo "BRANCHFIX $br: the remote has no $kref, so the rebase round is on $nref"
     fi;; esac
   # (#3178) The first red of a tip asks GitHub to run the failed jobs again, once per tip: an infra flake (an apt mirror that
-  # answers 403) goes green on the rerun, and no fix round is spent on it. auto/branchfix-cirerun-<key>-<sha9> keeps the ids of the
-  # red check runs it saw; a round starts only when a newer run of a red check ended red as well.
+  # answers 403) goes green on the rerun, and no fix round is spent on it. A round starts only when a newer run of a red check
+  # ended red as well.
+  # (#3178 review) The marker holds `<app>/<check> <TAB> <run id>` for each check it reran, so a check that turns red later gets
+  # its own rerun; a rerun the API refuses on every try is bounded (SG_BF_RERUN_TRIES passes, then the round); an accepted rerun
+  # beside a refused one is recorded, so it is never asked again; and a rerun that yields no new run of its check goes to the
+  # round once the marker is SG_BF_RERUN_WAIT seconds old, with one line that says so.
   if [ -n "$ci" ]; then
-    rr="$A/branchfix-cirerun-$key-$s9"; ids=$(printf '%s\n' "$red" | cut -f1 | sort)
-    if [ ! -e "$rr" ]; then
-      runs=$(printf '%s\n' "$red" | cut -f4 | sed -n 's|.*/actions/runs/\([0-9][0-9]*\).*|\1|p' | sort -u)
+    rr="$A/branchfix-cirerun-$key-$s9"; touch "$rr"
+    fresh=$(printf '%s\n' "$red" | awk -F'\t' 'FILENAME == ARGV[1] { seen[$1] = 1; next } !($5 in seen)' "$rr" -)
+    if [ -n "$fresh" ]; then
+      runs=$(printf '%s\n' "$fresh" | cut -f4 | sed -n 's|.*/actions/runs/\([0-9][0-9]*\).*|\1|p' | sort -u)
       if [ -n "$runs" ]; then
-        ok=1; for rn in $runs; do gh_send --method POST "repos/$SG_REPO/actions/runs/$rn/rerun-failed-jobs" > /dev/null 2>&1 || ok=; done
-        [ -n "$ok" ] || { echo "BRANCHFIX CI $br @ $s9: the rerun of run(s) $(echo $runs) was refused; the next pass retries"; continue; }
-        printf '%s\n' "$ids" > "$rr"; echo "BRANCHFIX CI RERUN $br @ $s9 (issue #$i): red after review approval; reran the failed jobs of run(s) $(echo $runs)"; continue
+        acc=; refd=; for rn in $runs; do if gh_send --method POST "repos/$SG_REPO/actions/runs/$rn/rerun-failed-jobs" > /dev/null 2>&1; then acc="$acc $rn"; else refd="$refd $rn"; fi; done
+        if [ -n "$acc" ]; then
+          printf '%s\n' "$fresh" | awk -F'\t' '{print $5 "\t" $1}' >> "$rr"; rm -f "$rr.refused"
+          echo "BRANCHFIX CI RERUN $br @ $s9 (issue #$i): red after review approval; reran the failed jobs of run(s)$acc$([ -n "$refd" ] && echo "; refused for run(s)$refd")"; continue
+        fi
+        nref=$(( $(cat "$rr.refused" 2>/dev/null || echo 0) + 1 )); echo "$nref" > "$rr.refused"
+        if [ "$nref" -lt "${SG_BF_RERUN_TRIES:-3}" ]; then echo "BRANCHFIX CI $br @ $s9: the rerun of run(s)$refd was refused ($nref of ${SG_BF_RERUN_TRIES:-3}); the next pass retries"; continue; fi
+        echo "BRANCHFIX CI $br @ $s9: the rerun of run(s)$refd was refused $nref times; the fix round starts without it"
       fi
-      printf '%s\n' "$ids" > "$rr"   # a red with no Actions run to rerun goes straight to its round
-    elif [ -z "$(comm -13 "$rr" <(printf '%s\n' "$ids"))" ]; then continue   # no newer red run yet: the rerun is still to come
+      printf '%s\n' "$fresh" | awk -F'\t' '{print $5 "\t" $1}' >> "$rr"   # no Actions run to rerun, or every try refused: straight to the round
+    else
+      stale=$(printf '%s\n' "$red" | awk -F'\t' 'FILENAME == ARGV[1] { ran[$1 "\t" $2] = 1; next } ($5 "\t" $1) in ran { print $5 }' "$rr" -)
+      if [ -n "$stale" ]; then   # a red check whose latest run is the one the rerun was asked for: no new run of it yet
+        [ $(( $(date +%s) - $(date -r "$rr" +%s) )) -ge "${SG_BF_RERUN_WAIT:-1800}" ] || continue
+        echo "BRANCHFIX CI $br @ $s9: no new run of $(echo $stale) after the rerun was asked; the fix round starts"
+      fi
     fi
     fp=$(printf '%s\n' "$red" | cut -f2 | sort -u | tr '\n' ' ')
   else fp=$(python3 "$here/revformat.py" --fingerprint "$f"); fi

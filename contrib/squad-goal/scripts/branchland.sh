@@ -341,8 +341,9 @@ while read -r sha br i; do
     kept_landed "$br" "$sha" && { bookkeep "$br" "$sha" "The tip ${sha:0:9} was already in $land, so it carries no work of its own." "$i" delete; continue; };; esac
   cr=$(gh_api "repos/$SG_REPO/commits/$sha/check-runs") || { echo "BRANCHLAND: the checks of $br are not readable: $cr"; continue; }
   # (#3178) One check can run more than once on a tip (a rerun, a second gate): only its latest run counts, so an older red of an
-  # infra flake beside a newer green does not hold the landing, and an older green beside a newer red does not release it.
-  cr=$(printf '%s' "$cr" | jq -c '.check_runs |= (group_by(.name) | map(max_by([(.started_at // ""), .id])))' 2>/dev/null) || cr=
+  # infra flake beside a newer green does not hold the landing, and an older green beside a newer red does not release it. A check
+  # is its app and its name: a newer green of another app with the same name never hides a red one (#3178 review).
+  cr=$(printf '%s' "$cr" | jq -c '.check_runs |= (group_by([(.app.id // 0), .name]) | map(max_by([(.started_at // ""), .id])))' 2>/dev/null) || cr=
   total=$(printf '%s' "$cr" | jq -er '.check_runs|length' 2>/dev/null) || { echo "BRANCHLAND: the checks of $br are not a check-run list"; continue; }
   gate=
   if [ "$total" = 0 ]; then
