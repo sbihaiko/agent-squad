@@ -12,6 +12,9 @@
 # case E: one classification reads every path once; a path with whitespace stays whole.
 # case F: a text that names two code paths gets one comment that names both, comma-joined, from a list built outside any pipe.
 # case G: a Refs token that is no issue number reads no issue.
+# case H: partial #3177. A commit with `Partial #N` beside `Refs #N` lands its work and closes no issue: no landed fact, a
+#         requeue fact, and the card back in Todo. H2 seeds an older landed fact, H3 mixes a closed and a partial issue in
+#         one wave, and H4 is the parser guard for a backticked `Partial #N`.
 # usage: bash test-wave-testonly.sh [scripts dir]
 # mirrors: wave.sh
 unset REV REV_BASE REV_SHA SG_SERIAL_HELD SG_GATE_STATUS SG_GATE_KIND SERIAL_WAIT_SECONDS SERIAL_HOLD_SECONDS SERIAL_POLL_SECONDS
@@ -177,6 +180,54 @@ EOF
 g=$(inwave "$T/g.sh")
 case "$g" in *"miss=[]"*) ok "G: a token that is no issue number takes no decision";; *) ko "G: the token was read: '$g'";; esac
 case "$g" in *"calls=1"*) ok "G: the one numeric token is the only one read";; *) ko "G: the read count: '$g'";; esac
+
+# listed <n>: the issue n is in the ledger's standing list (issue_ledger.py standing: a landed fact newer than every requeue).
+listed() { SG_STATE="$T/st" python3 "$T/s/issue_ledger.py" standing x/y 2>/dev/null | grep -qx "$1"; }
+
+# H (#3177): a child reports a correct part of its issue as `Partial #N` beside `Refs #N`. The landing lands the work and
+# closes no issue. It writes no landed fact, writes a requeue fact, and sends the issue back to Todo with no dispatch marker.
+issuedoc 26 "The port drops the first slice" "Port the first slice in \`squad/port.py\`."
+mkwave rp 26 "$(printf 'port: the first slice\n\nRefs #26\nPartial #26')" "squad/port.py"; : > "$T/gh.log"
+r=$(land rp); rc=$?
+[ $rc = 0 ] && ok "H: the landing exits 0" || ko "H: exit $rc: '$r'"
+[ -z "$(closes)" ] && ok "H: a partial child closes no issue" || ko "H: closes '$(closes)': '$r'"
+$G -C "$T/origin.git" cat-file -e dev:squad/port.py 2>/dev/null && ok "H: the partial work lands in dev" || ko "H: squad/port.py is not in dev: '$r'"
+grep -qx 'o 3 Todo 26' "$T/board.log" 2>/dev/null && ! grep -qx 'o 3 Closed 26' "$T/board.log" 2>/dev/null \
+  && ok "H: the card of #26 goes to Todo and never to Closed" || ko "H: board.log: '$(cat "$T/board.log" 2>/dev/null)'"
+[ "$(landed_sha 26 rp)" = none ] && ok "H: no landed fact names #26" || ko "H: landed fact '$(landed_sha 26 rp)'"
+listed 26 && ko "H: standing lists #26, so the frontier never takes it again" || ok "H: standing does not list #26"
+[ -n "$(SG_STATE="$T/st" python3 "$T/s/issue_ledger.py" requeued 'x/y#26' rp 2>/dev/null)" ] \
+  && ok "H: a requeue fact names run rp for #26" || ko "H: no requeue fact for #26"
+claimed 26 && ko "H: the dispatch marker of #26 stays" || ok "H: the dispatch marker of #26 is gone"
+pc=$(grep -l 'Partial #26' "$T"/st/cq/*"#26-"* 2>/dev/null | wc -l | tr -d ' ')
+[ "$pc" = 1 ] && ok "H: exactly one queued comment for #26 names Partial #26" || ko "H: $pc queued comments name Partial #26"
+case "$(wave_line "$r")" in *"no issue closed"*) ok "H: the WAVE line says no issue closed";; *) ko "H: the WAVE line: '$(wave_line "$r")'";; esac
+
+# H2 (#3177): an older landed fact of the issue does not win over the partial landing's requeue fact, which is newer.
+issuedoc 27 "The port drops the second slice" "Port the second slice in \`squad/port2.py\`."
+SG_STATE="$T/st" python3 "$T/s/issue_ledger.py" landed 'x/y#27' old-run run deadbeef >/dev/null 2>&1
+mkwave rq 27 "$(printf 'port: the second slice\n\nRefs #27\nPartial #27')" "squad/port2.py"; : > "$T/gh.log"
+r=$(land rq)
+listed 27 && ko "H2: standing lists #27 after a partial landing over an older landed fact" \
+  || ok "H2: the requeue fact overrides the older landed fact, so standing does not list #27"
+
+# H3 (#3177): one wave, two commits. Commit 1 closes #28. Commit 2 names #29 as partial. Only #28 closes.
+issuedoc 28 "The port drops slice 28" "Port slice 28 in \`squad/p28.py\`."
+issuedoc 29 "The port drops slice 29" "Port slice 29 in \`squad/p29.py\`."
+mkwave rk 28,29 "$(printf 'port: slice 28\n\nRefs #28')" "squad/p28.py"
+(cd "$T/c-rk" && echo rk > squad/p29.py && $G add -- squad/p29.py && $G -c user.email=a@b -c user.name=t commit -q \
+  -m "$(printf 'port: slice 29\n\nRefs #29\nPartial #29')" && $G push -q origin "HEAD:refs/heads/wave/rk") 2>/dev/null
+: > "$T/gh.log"; r=$(land rk)
+[ "$(closes)" = "28 " ] && ok "H3: only #28 closes" || ko "H3: closes '$(closes)': '$r'"
+grep -qx 'o 3 Todo 29' "$T/board.log" 2>/dev/null && ok "H3: the card of #29 is Todo" || ko "H3: board.log: '$(cat "$T/board.log" 2>/dev/null)'"
+listed 29 && ko "H3: standing lists #29" || ok "H3: standing does not list #29"
+
+# H4 (#3177): a parser guard. A `Partial #N` inside backticks is text and names no partial part, so #30 closes.
+issuedoc 30 "The port drops slice 30" "Port slice 30 in \`squad/p30.py\`."
+mkwave rg 30 "$(printf 'port: slice 30\n\nRefs #30\nThe note `Partial #30` is text.')" "squad/p30.py"; : > "$T/gh.log"
+r=$(land rg)
+[ "$(closes)" = "30 " ] && ok "H4: a backticked Partial line names no partial part, so #30 closes" \
+  || ko "H4: closes '$(closes)': '$r'"
 
 [ $fail = 0 ] && echo "PASS test-wave-testonly" || echo "FAIL test-wave-testonly"
 exit $fail
