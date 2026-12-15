@@ -284,6 +284,7 @@ def test_a_save_with_no_variable_derives_the_hub_worktree(hub, tmp_path, monkeyp
     assert git(loop, "status", "--porcelain") == ""
 
 
+@pytest.mark.heavy   # real repositories, clones and git lands
 def test_a_save_after_a_later_landing_advances_the_worktree(hub, tmp_path, monkeypatch):
     """A landing in dev after the first save leaves the hub's worktree behind. The next save brings the clean worktree to
     origin/dev before its check, so it lands instead of refusing (issue #2763)."""
@@ -352,6 +353,7 @@ def test_a_local_only_save_with_no_variable_keys_the_registry_by_the_derived_pat
     assert entry["committed"] is False and entry["at"], entry
 
 
+@pytest.mark.heavy   # real repositories, clones and git lands
 def test_a_save_reads_the_committed_diff_from_the_synced_worktree(hub, tmp_path, monkeypatch):
     """A landing in dev changes `slack.yaml` after the last save. The next save advances the clean derived worktree and
     reads the committed diff from the file that worktree now holds, so a document that matches the stale worktree but
@@ -382,6 +384,7 @@ def test_a_save_reads_the_committed_diff_from_the_synced_worktree(hub, tmp_path,
         == "Shipped to STG: {items}."   # the landing stays in dev until the owner's save replaces it
 
 
+@pytest.mark.heavy   # real repositories, clones and git lands
 def test_a_save_after_a_later_landing_lands_the_owners_committed_file(hub, tmp_path, monkeypatch):
     """A landing in dev changes `slack.yaml` after the last save, and the owner then saves the document the hub's
     worktree still holds. The save must land the owner's document: a diff read from the file as it stood before the
@@ -446,6 +449,7 @@ def _walk(node):
         yield from _walk(child)
 
 
+@pytest.mark.heavy   # real repositories, clones and git lands
 def test_the_read_after_a_save_shows_the_saved_file_and_the_next_save_keeps_it(hub, tmp_path, monkeypatch):
     """One save writes the committed file in the hub's own worktree and lands it in dev. The loop checkout stands on
     another branch and holds the file as it was, so a read that took the file from the checkout would drop the saved
