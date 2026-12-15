@@ -13,7 +13,7 @@ A message with no tool call ends your session, and no notice reaches you after i
 
 Use `needs-human` only when a person must decide and you cannot.
 Use `unproven` only when your proof could not run: the work is done and no check measured a red. The word itself writes no proof obligation. Only a gate that could not finish writes one, and the loop keeps only that one (`docs/adr/0164-delivery-outranks-the-proof.md`).
-If you cannot finish inside your turn or spend cap, return `fail` with the reason `out_of_budget`. Do not return a partial result as `pass`.
+If you cannot finish inside your turn or spend cap, return `fail` with the reason `out_of_budget`. Do not return unfinished work as `pass` with only `Refs #N`. When you commit a correct part of the issue and leave the rest undone, add the line `Partial #N` to your last commit message beside `Refs #N`. Then return `pass`. The landing lands the part, keeps the issue open and sends it back to the queue. Name the undone part in your issue comment.
 
 ## Inputs
 

@@ -39,7 +39,8 @@
 # rebase, from the whole message of each commit the base still lacks (every `Refs #N`, subject or body, named once), and each is closed through the API, has its one delivery comment queued
 # (cqflush.sh posts it), and moves to Done (#375). A close that fails queues no comment, writes no ledger row and moves no
 # card: a delivery the API did not accept is never claimed. That issue stays owed (#475): the landing exits 1 and keeps the wave marker, so a later pass closes it. A landing that cannot rebase, or whose push is refused, lands
-# nothing and closes nothing.
+# nothing and closes nothing. A child that lands a correct part of its issue writes `Partial #N` beside `Refs #N` (#3177): the
+# landing lands that work, closes no such issue, and sends it back to the queue with a requeue fact.
 #
 # The run's completion finds its wave through the marker `start` leaves in $SG_STATE/auto/wave-<run>, and `land` clears it
 # when the wave is in $SG_BASE: the loop's cycle runs `land` for a finished run that has a wave, and never for a run that cut
@@ -262,15 +263,16 @@ for l in open(sys.argv[1]):
 # refs_in_message: the issue numbers a commit message names (#1491), read from stdin, one per line, in order, repeats kept. A
 # `Refs #N` inside an inline backtick span, or between ``` fence lines, is text and names no issue; on a line with an odd backtick
 # count, the text after the last backtick is text. This is the one parser: every reader of a message calls it.
+# An optional first argument names the word read in place of `Refs` (#3177): `refs_in_message Partial` reads `Partial #N`.
 refs_in_message() {
-  awk '
+  awk -v w="${1:-Refs}" '
     /^[ \t]*```/ { fence = !fence; next }
     fence { next }
     {
       line = $0; n = gsub(/`/, "`", line)
       if (n % 2 == 1) { i = length(line); while (substr(line, i, 1) != "`") i--; line = substr(line, 1, i - 1) }
       gsub(/`[^`]*`/, "", line)
-      while (match(line, /Refs #[0-9]+/)) { print substr(line, RSTART + 6, RLENGTH - 6); line = substr(line, RSTART + RLENGTH) }
+      while (match(line, w " #[0-9]+")) { print substr(line, RSTART + length(w) + 2, RLENGTH - length(w) - 2); line = substr(line, RSTART + RLENGTH) }
     }'
 }
 
@@ -1705,6 +1707,17 @@ testonly_book() {
   echo "WAVE-NOTE $w: the test-only wave does not deliver #$testmiss; it stays open and the landing records why on it"
 }
 
+# partial_book <run> <issue> <sha> (#3177): the child reported its issue as partial work, a `Partial #N` line beside its `Refs #N`.
+# The landing lands the work and closes no issue. It writes no landed fact and writes a requeue fact, which is newer than any
+# landed fact of the issue, so `standing` drops it. The issue goes back to Todo as a cap requeue, which counts no failure.
+partial_book() {
+  local run=$1 n=$2 sha=$3 out
+  wave_fact "$run" "$n" refused "the wave landed $w in $base as ${sha:0:10} with partial work for #$n (a Partial #$n line): the issue stays open" keep
+  out=$(ledger requeue "$n" "$run" "$sha" 2>&1) || echo "WAVE-LEDGER #$n refused: $out"
+  requeue "$n" "the wave landed $w in $base as ${sha:0:10}, and its commit names #$n as partial work (Partial #$n): the issue stays open and goes back to the queue; the next run starts from $base" cap
+  echo "WAVE-NOTE $w: the child reported #$n as partial work (Partial #$n); the landing keeps it open"
+}
+
 # commit_refs <clone> <range> (#869, #1474): one line per commit of the range that names an issue. `D <sha> <n>`: the commit
 # names exactly one issue (each `Refs #N` counted once), so it delivers that issue. `A <sha> <n> ...`: it names several, and a
 # cluster child that wrote one commit for its block did not say which issue the commit fixed, so it delivers none of them.
@@ -2029,7 +2042,7 @@ wave_conflict() {
 }
 
 land() {   # <run> [folder]: the wave's landing pass -- the rebase on the base, the one push, and the closes of what it carries.
-  local run=$1 w cards twrc SG_REQUEUE_RUN=$1 testmiss testpaths; w=$(wave_of "$run")
+  local run=$1 w cards twrc SG_REQUEUE_RUN=$1 testmiss testpaths partial; w=$(wave_of "$run")
   [ -n "$run" ] || { echo "WAVE-ERROR wave.sh land wants the run's name"; return 2; }
   # The run's own folder, as active-runs.txt records it: an absolute path (a loop run lives under its issue worktree) or a bare
   # name under the checkout's runs/. The caller passes it; without one the name is read as a bare name.
@@ -2163,11 +2176,13 @@ land() {   # <run> [folder]: the wave's landing pass -- the rebase on the base, 
       # Only a commit that reached the base after the wave was cut is this run's (#822): an issue landed once, then reopened and
       # dispatched again, carries its old `Refs #N` commit in the base, and that commit delivers nothing of this run. The cut is
       # the fork point of the wave branch, read before the rebase moved it.
-      local dispatched="" delivered="" ent cut rows
+      local dispatched="" delivered="" ent cut rows pt="" pdel="" pn
       cut=$(sc merge-base "origin/$w" "origin/$base" 2>/dev/null)
       ent=$(python3 "$here/issue_ledger.py" entered "$SG_REPO" 2>/dev/null | awk -F '\t' -v r="$run" '$1 == r { print $2 }' | tr '\n' ' ')
       # (#869) The commits since the cut deliver by commit_refs: a commit that names several issues delivers none of them.
       rows=$(commit_refs "$S" "${cut:+$cut..}origin/$base")
+      # (#3177) The issues a child reported as partial work in the range: read here, before the scratch clone goes.
+      pt=$(sc log --format=%B "${cut:+$cut..}origin/$base" 2>/dev/null | refs_in_message Partial | sort -un | tr '\n' ' ')
       printf '%s\n' "$rows" | while read -r k sha ns; do
         [ "$k" = A ] && echo "WAVE-NOTE $w: commit ${sha:0:9} names several issues ($ns) and closes none of them"; done
       for n in $(run_issues "$rd"); do
@@ -2237,6 +2252,12 @@ land() {   # <run> [folder]: the wave's landing pass -- the rebase on the base, 
           cap_hold "$run" "$rd" "$n" "$why";; esac; done
         retire_run "$run" || true   # the run ends before its issues go back to the queue; a hold retries on a later pass (#1970)
       fi
+      # (#3177) A child that reported its issue as partial work keeps it open: partial_book books it, and the issue leaves the
+      # delivered list. The undel and orphan reads above still counted it as delivered.
+      for pn in $delivered; do
+        case " $pt " in *" $pn "*) partial_book "$run" "$pn" "$sha";; *) pdel="${pdel:+$pdel }$pn";; esac
+      done
+      delivered=$pdel
       # An early close of a wave with nothing ahead of it (#2316): it writes the same close line and keeps the run's wave
       # for the children left out. Nothing is requeued and no run is retired: they are still the run's own work.
       [ "$early" = 1 ] && [ "$capped" != 1 ] && close_early "$run" "$w" "$rd" "$delivered"
@@ -2316,6 +2337,8 @@ land_read() {
     # the cluster child did not say which it fixed, so those issues are named and requeued below, never closed.
     rows=$(commit_refs "$S" "$1..$2")
     anyref=$(sc log --format=%B "$1..$2" 2>/dev/null | refs_in_message | wc -l | tr -d ' ')   # a RED commit's Refs counts here (#1003)
+    # (#3177) The issues a child reported as partial work (`Partial #N`): land_books keeps each open and books it (partial_book).
+    partial=$(sc log --format=%B "$1..$2" 2>/dev/null | refs_in_message Partial | sort -un | tr '\n' ' ')
     issues=$(printf '%s\n' "$rows" | awk '$1 == "D" { print $3 }' | sort -un | tr '\n' ' ')
     amb=$(printf '%s\n' "$rows" | awk '$1 == "A" { for (i = 3; i <= NF; i++) print $i }' | sort -un | tr '\n' ' ')
     # (#1474) The one issue a wave names closes when its only Refs sit on a test-only RED commit and a fix commit names none: the
@@ -2414,6 +2437,13 @@ land_books() {
       echo "WAVE-NOTE $w: no commit names an issue (no Refs), and no issue of run $run has an entered child it did not requeue, so the landing closes nothing"
     fi
   fi
+  # (#3177) A child that reports its issue as partial work (`Partial #N` beside `Refs #N`) keeps the issue open. partial_book
+  # books it, and the issue leaves `issues`: no close, landed fact or delivery comment follows for it. An issue that left
+  # `issues` above (outside the dispatch set, or dropped by the tip check) is never booked here.
+  local pbooked="" n2b
+  kept=""
+  for n2b in $issues; do case " $partial " in *" $n2b "*) partial_book "$run" "$n2b" "$sha"; pbooked="${pbooked:+$pbooked }$n2b";; *) kept="${kept:+$kept }$n2b";; esac; done
+  issues=$kept
   # (#2418) A test-only wave whose issue asks for more than a test change keeps the issue open, and testonly_book records
   # why on the issue. A batch landing reaches it for each of its runs, from that run's own range.
   testonly_book "$run"
@@ -2421,8 +2451,9 @@ land_books() {
   # commit deliver nothing (#533), a commit that names several issues closes none of them (#869), and the rest are Refs outside
   # the dispatch set or dropped by the tip check.
   local reason=""
-  if [ -z "$issues" ] && [ "${anyref:-0}" -gt 0 ]; then
-    if [ -n "$amb" ]; then reason="a commit names several issues, so it closes none of them"
+  if [ -z "$issues" ] && { [ "${anyref:-0}" -gt 0 ] || [ -n "$pbooked" ]; }; then
+    if [ -n "$pbooked" ]; then reason="the child reported #${pbooked// /, #} as partial work, so the issue stays open"
+    elif [ -n "$amb" ]; then reason="a commit names several issues, so it closes none of them"
     elif [ -n "$testmiss" ]; then reason="the wave changes test files only, and issue #$testmiss asks for more than a test change; it stays open with the missing part recorded"
     elif [ -z "$nontest" ]; then reason="the wave changes test files only, so its Refs deliver nothing (#533)"
     else reason="the Refs of the wave name no issue it delivers"; fi
@@ -2505,7 +2536,7 @@ land_queue() {
 land_batch() {
   local -a rs=() rds=() ws=() tips=() ers=() erds=() kr=() krd=() kw=()
   local S i out fo try=1 of clog rc oc bstart ids k run w rd sha capped=0 early=0 dropped="" tipobl="" brc=0 self0 selfrd er erd hid why
-  local rows issues anyref rfs nontest bcards c twrc testmiss testpaths SG_REQUEUE_RUN
+  local rows issues anyref rfs nontest bcards c twrc testmiss testpaths partial SG_REQUEUE_RUN
   local pastred="" red rh full noncarry
   while [ $# -ge 2 ]; do
     rd=$2; case "$rd" in /*) ;; *) rd="runs/${rd##*/}";; esac
@@ -2635,10 +2666,10 @@ land_batch() {
     k=$bstart; [ "$i" = 0 ] || k=${tips[$((i - 1))]}
     # (#2418) Each run of the batch takes the test-only decision over its own range, with the two fields cleared first, so
     # testonly_book books that run's issue and never a value the run before it left.
-    testmiss=""; testpaths=""
+    testmiss=""; testpaths=""; partial=""
     if [ "$run" = "$self0" ]; then land_read "$k" "$sha"; testonly_read "$k" "$sha"; land_books; brc=$?
     else
-      { testmiss=""; testpaths=""; land_read "$k" "$sha"; testonly_read "$k" "$sha"; land_books; } 2>&1 | sed "s|^|BATCH $run: |"
+      { testmiss=""; testpaths=""; partial=""; land_read "$k" "$sha"; testonly_read "$k" "$sha"; land_books; } 2>&1 | sed "s|^|BATCH $run: |"
       [ "${PIPESTATUS[0]}" = 0 ] && : > "$SG_STATE/auto/wland-$run"
     fi
   done
