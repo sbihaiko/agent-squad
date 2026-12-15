@@ -742,6 +742,11 @@ class BoardBinding:
         known = self.known_ids(); known.update(self.items_map)
         (self.st / self._known_file).write_text(json.dumps(known))
 
+    def _own_card(self, content):
+        """True when the card's issue is this binding's repository's (#3171): one project holds several repositories, and a number alone names none."""
+        u = str((content or {}).get("repository_url") or "")
+        return not self.repo or not u or u.lower().endswith("/" + self.repo.lower())
+
     def node_status(self, issue):
         """The Status of the card a known node id names, read by the one-item REST route (#1300, #1303). None when no id is
         known for the issue, or the read is refused, unparsable, archived, or names another issue, or the card carries no
@@ -802,6 +807,7 @@ class BoardBinding:
         try: d = json.loads(self.api(f"{self.base}/items/{iid}{q}"))
         except (RuntimeError, ValueError): return None
         if not isinstance(d, dict) or str((d.get("content") or {}).get("number", "")) != str(issue) or d.get("isArchived"): return None
+        if not self._own_card(d.get("content")): self.item_hints.pop(str(issue), None); return None
         for f in d.get("fields") or []:
             if not isinstance(f, dict) or f.get("name") != "Status": continue
             v = f.get("value")
@@ -823,6 +829,7 @@ class BoardBinding:
         try: d = json.loads(self.api(f"{self.base}/items/{iid}{q}"))
         except (RuntimeError, ValueError): return None
         if not isinstance(d, dict) or str((d.get("content") or {}).get("number", "")) != str(issue) or d.get("isArchived"): return None
+        if not self._own_card(d.get("content")): self.item_hints.pop(str(issue), None); return None
         out = {}
         for f in d.get("fields") or []:
             if not isinstance(f, dict): continue
