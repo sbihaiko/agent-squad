@@ -433,8 +433,9 @@ def live_work_lines(items, state=None, checkout=None, procs=None, now=None, argv
     tooltip where the pid, the script, the holder and the full title live (#2507). The kinds, in order: `loop` (a stopped
     loop), `run` (each live run: its issue and node), `gate` (each gate lock: the suite's name, the gate slots it holds and
     its age, with `run` the id of the run it checks or None), `stopped` (a loop lane whose record names a dead process),
-    `hold` (each hand hold: its issue as a link and the five delivery stage chips its own facts reach) and `hand` (each
-    open Doing card no live run and no hold names: work by hand). The loop's state rides apart from the rows, so an open
+    `hold` (each hand hold: its issue as a link and the five delivery stage chips its own facts reach), `unknown` (a live
+    run the hub cannot prove: a failed read, or a fresh record with no verdict that the read does not name; red) and `hand`
+    (each open Doing card no live run and no hold names: work by hand; none while an `unknown` row stands). The loop's state rides apart from the rows, so an open
     loop with nothing to show answers one `empty` row, `no live work`. A ready-for-human card waits on the owner and is no
     live work (#1701). Doing is the column the board draws, an old Status name and a recorded move included, never the
     row's raw Status (#1713). `boardAge` is how many seconds old the board read the `hand` rows came from is, so the panel
@@ -448,12 +449,15 @@ def live_work_lines(items, state=None, checkout=None, procs=None, now=None, argv
     run_issues = {}   # the issues each live run names: a gate's issue is the issues of the run it checks (#2547)
     if st == "off": rows.append({"kind": "loop", "id": "loop", "text": "loop off"})
     table = procs if procs is not None else run_table()   # one read of the machine answers every row below (#2582)
-    try: seen = _loop_procs(liveness(), table)
-    except Exception: seen = {}
     starts = {pid: p.start for pid, p in table.items()}
-    for entry in loop_live(state=base, checkout=checkout, procs=seen)["runs"]:
+    live = loop_live(state=base, checkout=checkout, procs=table)   # a failed read is named in `unknown`, never read as no run (#3165)
+    unknown = live.get("unknown")
+    lost = []   # a live run whose record the hub cannot find: unproven, never a hand card
+    for entry in live["runs"]:
         folder = active_folder(entry)
-        if not folder: continue
+        if not folder:
+            lost.append((pathlib.Path(entry).name, f"run {pathlib.Path(entry).name} reads live and its record is not found"))
+            continue
         row, _ = run_row(folder, "", starts)
         issues = " ".join(f"#{n}" for n in row["issues"]) or "no issue"
         rows.append({"kind": "run", "id": row["id"], "icon": "run", "age": int(row["age"]),
@@ -461,6 +465,30 @@ def live_work_lines(items, state=None, checkout=None, procs=None, now=None, argv
                      "title": f"run {row['id']} · {issues} · node {row.get('stage') or '-'} · age {int(row['age'] // 60)} min"})
         issues_of[row["id"]] = issues; held.update(str(n) for n in row["issues"])
         run_issues[row["id"]] = {str(n) for n in row["issues"]}
+    if unknown:   # the live runs read failed: one red row names the cause, and each lost run is one more red row (#3165)
+        rows.append({"kind": "unknown", "id": "runs-unknown", "icon": "run", "age": None, "red": True,
+                     "text": "live runs unreadable", "title": f"the live runs are unknown: {unknown}"})
+    for name, title in lost:
+        rows.append({"kind": "unknown", "id": f"unknown-{name}", "icon": "run", "age": None, "red": True,
+                     "text": "live run unproven", "title": title})
+    if not unknown:   # the live read names no failure: a fresh record with no verdict that it does not name is unproven (#3165)
+        try: listed = dict.fromkeys(x.strip() for x in (base / "active-runs.txt").read_text().splitlines() if x.strip())
+        except OSError: listed = {}
+        for entry in listed:
+            if entry in live["runs"]: continue
+            folder = active_folder(entry)
+            if not folder: continue
+            rec = pathlib.Path(folder) / "record.jsonl"
+            try: moved = rec.stat().st_mtime
+            except OSError: continue
+            if now - moved >= LOOP_LAUNCH_S: continue
+            try:
+                RL = liveness()
+                if RL.verdict(RL.invocation(RL.read_text(rec))) is not None: continue
+            except Exception: pass   # a failed read is unknown, so the row stands
+            name, age = pathlib.Path(folder).name, int(now - moved)
+            rows.append({"kind": "unknown", "id": f"unknown-{name}", "icon": "run", "age": age, "red": True,
+                         "text": "live run unproven", "title": f"run {name} wrote its record {age} s ago with no verdict, and the live run read does not name it"})
     for d in sorted((base / "locks").glob("*")):
         if not d.is_dir(): continue   # a stray file in locks/ is not a lock
         try:
@@ -497,7 +525,8 @@ def live_work_lines(items, state=None, checkout=None, procs=None, now=None, argv
                      "text": f"#{n}", "age": int(r["age"]), "stages": delivery_stages(n, base, closed=item.get("s") == "closed", gating=str(n) in gated),
                      "title": " · ".join(x for x in (r["label"], title) if x)})   # the id of the hold's own row; the holder and the title live in the tooltip
     hold_ids = {str(n) for r in holds for n in r["issues"]}   # the registry keys a hold on the issue; a row matches on it or on its item id
-    for i in items:   # the panel agrees with the Doing column: a card no live run names is worked by hand (#1701)
+    unproven = any(r["kind"] == "unknown" for r in rows)   # without a proven run read, no Doing card is hand work (#3165)
+    for i in ([] if unproven else items):   # the panel agrees with the Doing column: a card no live run names is worked by hand (#1701)
         ids = {str(i.get("n")), str(i.get("i") or "")}
         if (cache_row_column(i, moves, window) == DOING and i.get("s") != "closed" and not (ids & held)
                 and not (ids & hold_ids) and "ready-for-human" not in (i.get("l") or [])):

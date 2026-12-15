@@ -319,6 +319,7 @@ def test_a_held_card_whose_row_carries_its_item_id_is_named_once(hub):
 def test_a_doing_card_a_live_run_names_is_not_listed_twice(hub, monkeypatch, tmp_path):
     run = tmp_path / "run-20261113-000000-abcdef"
     run.mkdir()
+    (run / "record.jsonl").write_text("")   # a live run has its record; a run with none is unproven (#3165)
     monkeypatch.setattr(hub, "loop_live", lambda **kw: {"runs": [str(run)], "gates": []})
     monkeypatch.setattr(hub, "run_row", lambda folder, port, procs: ({"id": run.name, "issues": [1696], "stage": "router", "age": 60}, None))
     lines = _lines(hub, [{"n": 1696, "t": "Debt", "s": "open", "st": "Doing", "l": []}])
