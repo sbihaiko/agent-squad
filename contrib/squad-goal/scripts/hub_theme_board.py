@@ -563,7 +563,7 @@ def _under_floor(what):
     """True when a quota pool is under SG_GH_FLOOR: the pass is skipped, and one line says so per episode (#855). GraphQL
     is a pool of its own (#1648): a hub that floors on core alone keeps reading into a GraphQL refusal."""
     for pool in ("core", "graphql"):
-        low = ghthrottle.pool_below(pool, GH_FLOOR)
+        low = ghthrottle.pool_below(pool, GH_FLOOR, STATE)   # #3168: the hub's own state dir, as _throttle() reads it
         if low is None:
             continue
         if what not in _SKIPPING:
@@ -652,6 +652,7 @@ def board_pass(fetch_open=None, fetch_landed=None, repos=None):
     gaps = []   # why the flow sample is skipped when the reads answered but are not whole (#894); none when they are whole
     read_started = time.time()   # when the list read begins: each row keeps it as its observation instant (#974)
     until = read_started + FULL_DEADLINE
+    rel_err = None   # #3168: why the relations read is not whole, named on the structure part; none when it is whole
     try:
             out = board_seam().rows(
                 board_items_jq(REPO),
@@ -674,6 +675,7 @@ def board_pass(fetch_open=None, fetch_landed=None, repos=None):
                                   "si": {"total": s.get("total"), "completed": s.get("completed")}, "o": i["created_at"]})
             nodes, complete = open_relations(until)   # every page of open issues; never one REST call per card
             if not complete: gaps.append("relations read incomplete: a refused or partial answer, a page with no cursor, or past the page cap")
+            rel_err = None if complete else "relations read incomplete: parents not read"   # #3168: the structure part names this gap
             try: apply_open_blockers(items, nodes)
             except Exception: pass
             # The spec a ticket belongs to: a ticket never moves alone (#829). A read that is not complete keeps what the
@@ -684,6 +686,7 @@ def board_pass(fetch_open=None, fetch_landed=None, repos=None):
                 try: apply_parent_specs(items, [], False, board_cache.get("items") or [])
                 except Exception: pass
                 gaps.append("parent specs not applied")
+                rel_err = "parent specs not applied"   # #3168: the structure part names a rule that raised
             if time.time() - board_cache.get("lt", 0) >= LABELS_EVERY:
                 lc = {x["name"]: x["color"].lower() for x in gh_list(f"repos/{REPO}/labels", until=until)}
                 board_cache["lt"] = time.time()
@@ -696,7 +699,8 @@ def board_pass(fetch_open=None, fetch_landed=None, repos=None):
         with _board_lock:
             board_cache.update(t=time.time(), repo=REPO, items=merge_items(board_cache.get("items"), items, int(read_started)),
                                cases=cases or [], lc=lc or board_cache.get("lc", {}), err=None)
-            for part in ("status", "structure"): set_part(part, err=None)
+            set_part("status", err=None)
+            set_part("structure", err=rel_err, read=True)   # #3168: the items read answered, so its instant advances; the gap is named
     rs = REPOS if repos is None else repos
     try:
             prs, landed, errs = prs_pass(_bounded(fetch_open or open_rows_of, until), _bounded(fetch_landed or landed_branches_of, until), rs)
@@ -749,6 +753,7 @@ def label_names(labels):
     holds strings, as every other reader of the same answer (#1682)."""
     return [x.get("name") if isinstance(x, dict) else x for x in (labels or []) if (x.get("name") if isinstance(x, dict) else x)]
 
+READ_PARENT = "_rp"   # #3168: the parent a card's own read names; a private key that a walk pops, never cached
 def read_one_card(n):
     """One card re-read from GitHub now, as a cache item (#1668).
 
@@ -777,6 +782,9 @@ def read_one_card(n):
     if h is not None:
         if h.get("run"): item["h"] = h
         else: item.pop("h", None)
+    item.pop(READ_PARENT, None)   # #3168: the read's parent is a fact of this read only, never a cached field
+    p = d.get("parent")
+    if isinstance(p, int) and not isinstance(p, bool): item[READ_PARENT] = p   # #3168: only an int counts; no parent clears nothing
     return item
 
 def synced_rows(n, at):
@@ -801,8 +809,24 @@ def _link_parent(item, parent, parent_spec):
     if parent_spec and isinstance(parent, int): item["pa"] = parent
     else: item.pop("pa", None)
 
-def _link_root(root):
-    """A press on a ticket keeps the spec the cached row names; with none, the card is `pau` until a read names one."""
+def _relink_cached(num, parent, parent_spec, repo):
+    """A child whose own read failed keeps the parent its relation proves, on the row the cache holds (#3168). The row is
+    not appended: it was not re-read, so it gets no read instant."""
+    with _board_lock:
+        for row in board_cache.get("items") or []:
+            if row.get("n") == num and (row.get("r") or REPO).lower() == repo.lower(): _link_parent(row, parent, parent_spec)
+
+def _link_root(root, read_parent=None):
+    """A press on a ticket takes the spec its own read names (#3168), else keeps the spec the cached row names; with
+    neither, the card is `pau` until a read names one."""
+    if isinstance(read_parent, int):   # #3168: the parent the ticket's own read names, decided by the cached parent row
+        repo = (root.get("r") or REPO).lower()
+        pr = next((i for i in board_cache.get("items") or [] if i.get("n") == read_parent and (i.get("r") or REPO).lower() == repo), None)
+        if pr is not None:
+            if _columns_module.SPEC_LABEL in (pr.get("l") or []): root["pa"] = read_parent
+            else: root.pop("pa", None)   # #3168: a parent that is no spec is known, so it is no spec of this ticket
+            root.pop("pau", None)
+            return
     kept = next((i.get("pa") for i in board_cache.get("items") or [] if i.get("n") == root["n"]), None)
     if isinstance(kept, int): root["pa"] = kept; root.pop("pau", None)
     else: root.pop("pa", None); root["pau"] = True
@@ -813,8 +837,9 @@ def sync_tree(root):
     Answers (items read, the cap that stopped the walk or None, a note). A press past a bound keeps the numbers it did not
     read, and the next press continues from them as fresh roots, so a wide tree is read across presses, never in one."""
     n = root["n"]
+    read_parent = root.pop(READ_PARENT, None)   # #3168: popped for a spec and a ticket alike, so the key never reaches the cache
     if _columns_module.SPEC_LABEL not in (root.get("l") or []):
-        _link_root(root)
+        _link_root(root, read_parent)
         return [root], None, ""
     started = time.monotonic()
     if n in _sync_frontier: pending = [(x, 0, p, ps) for x, p, ps in _sync_frontier.pop(n)]
@@ -835,7 +860,8 @@ def sync_tree(root):
             break
         seen.add(num)
         try: child = read_one_card(num)
-        except Exception: failed += 1; continue
+        except Exception: failed += 1; _relink_cached(num, parent, parent_spec, root.get("r") or REPO); continue   # #3168: the relation still proves the parent
+        child.pop(READ_PARENT, None)   # #3168: the walk's parent wins over the child's own read
         _link_parent(child, parent, parent_spec)
         items.append(child)
         if not _has_subs(child): continue
@@ -881,12 +907,13 @@ def sync_card(n):
         note = note or (f"#{n} is closed: it is no longer an open card" if closed else f"#{n} has no open column")
     return {"n": n, "rows": rows, "count": len(rows), "at": at, "err": None, "capped": capped, "note": note}
 
-def set_part(name, err):
+def set_part(name, err, read=False):
     """Stamp one part of the cache (status, structure, prs) with its read's instant and error: a failed read keeps the
-    part's last good timestamp and names its error (#974)."""
+    part's last good timestamp and names its error (#974). A read that answered whole, or one that answered and names a
+    gap (`read`), advances the instant; the gap rides as `err` (#3168)."""
     parts = board_cache.setdefault("parts", {})
     prev = parts.get(name) or {}
-    parts[name] = {"t": time.time() if err is None else prev.get("t", 0), "err": err}
+    parts[name] = {"t": time.time() if (err is None or read) else prev.get("t", 0), "err": err}   # #3168
 _WRITE_SEQ = itertools.count(1)   # one temp name per write, never one per writer: a thread id is reused once its thread ends (#512)
 def _temp_name(path):
     """The temp name one write owns: the pid, so two processes never meet, and a counter, because a thread id is reused
