@@ -140,3 +140,44 @@ def test_the_audit_reports_each_cause_once(monkeypatch):
     assert [c["status"] for c in causes] == ["invalid"]
     assert deadlock.new_causes(causes, seen=set()) == causes
     assert deadlock.new_causes(causes, seen={c["cause"] for c in causes}) == []
+
+
+# --- #3173: a closed parent the open-issue read omits holds no ticket ----------------------------------------------------
+
+
+def _issue(number, parent=None, parent_state=..., labels=(), complete=True, state="open"):
+    """One issue of a pass's read. `parent_state` is set only when the caller gives it, as the read does for a parent."""
+    issue = {"repo": "o/r", "number": number, "state": state, "labels": [{"name": x} for x in labels],
+             "parent": parent, "blocked_by_edges": [], "blocked_by_complete": complete}
+    if parent_state is not ...:
+        issue["parent_state"] = parent_state
+    return issue
+
+
+def test_a_closed_parent_the_read_omits_holds_no_ticket():
+    issues = [_issue(62, parent=83), _issue(81, parent=83),
+              _issue(83, parent=84, parent_state="closed", labels=("spec",))]
+    assert deadlock.verdict_of(issues, "o/r", 62)["status"] == "valid"
+    assert deadlock.verdict_of(issues, "o/r", 81)["status"] == "valid"
+    assert deadlock.audit(issues) == []
+
+
+def test_a_closed_parent_joins_no_component():
+    issues = [_issue(62, parent=83), _issue(83, parent=84, parent_state="closed", labels=("spec",)),
+              _issue(90, parent=84, parent_state="closed", complete=False)]
+    assert deadlock.verdict_of(issues, "o/r", 62)["status"] == "valid"
+    assert deadlock.verdict_of(issues, "o/r", 90)["status"] == "unknown"
+
+
+@pytest.mark.parametrize("parent_state", [..., None, "open"], ids=["omitted", "null", "open"])
+def test_a_parent_the_read_omits_without_a_closed_state_stays_unknown(parent_state):
+    issues = [_issue(62, parent=83), _issue(83, parent=84, parent_state=parent_state, labels=("spec",))]
+    verdict = deadlock.verdict_of(issues, "o/r", 62)
+    assert verdict["status"] == "unknown", verdict
+    assert "o/r#84" in verdict["reasons"][0]
+
+
+def test_a_ticket_blocked_by_its_closed_parent_is_no_cycle():
+    issue = _issue(83, parent=84, parent_state="closed", labels=("spec",))
+    issue["blocked_by_edges"] = [{"repo": "o/r", "number": 84, "state": "closed"}]
+    assert deadlock.verdict_of([issue], "o/r", 83)["status"] == "valid"

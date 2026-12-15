@@ -170,4 +170,20 @@ case "$r" in WAIT*"held by owner"*"#2012"*) ok "#2737: a direct dependent of the
 r=$(h3 2014)
 case "$r" in WAIT*"held by owner"*) ok "#2737: a transitive dependent of the held card waits on the owner";; *) ko "#2737 #2014 not held transitively: '$r'";; esac
 grep -q "#2011 " "$T/st/alerts.log" 2>/dev/null && ko "#2737 alerts.log holds a line for #2011: $(grep "#2011 " "$T/st/alerts.log")" || ok "#2737: no owner alert is written for a sibling ticket"
+# #3173: a ticket under a spec whose parent is closed and not in the open-issue list reads READY: the read carries the
+# parent's state (parent_state), so the closed parent joins no component. Without that state the parent stays unknown.
+cat > "$T/g4.json" <<'J'
+[
+{"number":2020,"repo":"x/y","state":"open","labels":[{"name":"spec"}],"body":"Work.","parent":2021,"parent_state":"closed","blocked_by_read":true,"blocked_by_complete":true,"blocked_by":[],"blocked_by_edges":[],"blockers":[]},
+{"number":2022,"repo":"x/y","state":"open","labels":[],"body":"Work.","parent":2020,"parent_state":"open","blocked_by_read":true,"blocked_by_complete":true,"blocked_by":[],"blocked_by_edges":[],"blockers":[]}
+]
+J
+jq '[.[]|select(.number==2022)][0]' "$T/g4.json" > "$T/e2022.json"
+printf '2020\tDoing\n' > "$T/board4"
+r=$(SG_STACK_GRAPH="$T/g4.json" SG_STACK_BOARD="$T/board4" SG_STACK_ISSUE="$T/e2022.json" run 2022)
+case "$r" in READY*) ok "#3173: a ticket under a spec whose parent is closed and unlisted reads READY";; *) ko "#3173 closed unlisted parent held the ticket: '$r'";; esac
+jq 'map(del(.parent_state))' "$T/g4.json" > "$T/g5.json"
+r=$(SG_STACK_GRAPH="$T/g5.json" SG_STACK_BOARD="$T/board4" SG_STACK_ISSUE="$T/e2022.json" run 2022)
+case "$r" in WAIT*unknown*'#2021'*) ok "#3173: an unlisted parent with no closed state stays unknown";; *) ko "#3173 unproven parent did not hold: '$r'";; esac
+
 rm -rf "$T"; exit $fail
