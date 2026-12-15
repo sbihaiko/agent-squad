@@ -397,7 +397,7 @@ _PULLS_QUERY = """query($owner: String!, $repo: String!) {
 # What one issue of a fact carries. `comments(last: ...)` is how the TDD RED comment of a fork-only fix is found without a
 # read of the issue's comments, which was one request per candidate (#45).
 _COMMENTS = 50
-_ISSUE_FIELDS = f"number title body state stateReason createdAt closedAt repository {{ nameWithOwner }} labels(first: 100) {{ nodes {{ name }} }} blockedBy(first: 100) {{ pageInfo {{ hasNextPage }} nodes {{ number state repository {{ nameWithOwner }} }} }} parent {{ number }} subIssuesSummary {{ total completed }} subIssues(first: 100) {{ nodes {{ number }} }} comments(last: {_COMMENTS}) {{ nodes {{ body }} }}"
+_ISSUE_FIELDS = f"number title body state stateReason createdAt closedAt repository {{ nameWithOwner }} labels(first: 100) {{ nodes {{ name }} }} blockedBy(first: 100) {{ pageInfo {{ hasNextPage }} nodes {{ number state repository {{ nameWithOwner }} }} }} parent {{ number state }} subIssuesSummary {{ total completed }} subIssues(first: 100) {{ nodes {{ number }} }} comments(last: {_COMMENTS}) {{ nodes {{ body }} }}"
 _ISSUES_QUERY = """query($owner: String!, $repo: String!) {
   rateLimit { cost remaining }
   repository(owner: $owner, name: $repo) {
@@ -578,6 +578,8 @@ def _issue(node: Any) -> dict[str, Any]:
         # The native sub-issue link's other end: the parent an issue is a ticket of, and None when it has none. A ticket
         # of a spec dispatches only once the owner starts the spec (ADR-0142 rule 6), so the dispatch gate reads it.
         "parent": node["parent"].get("number") if isinstance(node.get("parent"), dict) else None,
+        # The parent's own state: a closed parent the open list omits is proven closed, not unread (#3173).
+        "parent_state": node["parent"]["state"].lower() if isinstance(node.get("parent"), dict) and isinstance(node["parent"].get("state"), str) else None,
         "sub_issues_summary": _sub_issues(node.get("subIssuesSummary")),
         "sub_issues": [   # the native relation's children, numbers only: the spec's column folds over their cards (spec_fold.py)
             n.get("number")

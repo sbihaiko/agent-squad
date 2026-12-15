@@ -35,11 +35,13 @@
 # branch of a run is pushed at all, and when the run ends `land` rebases that branch on $SG_BASE -- the base moved under the
 # wave by other work, and this is the only rebase on it -- and pushes its tip there in one fast-forward: one update, one CI
 # run. A push the base's move refuses repeats from the fetch, rebased on the moved base (ADR-0145 rule 2), and so does a
-# close the API refuses. The wave branch then goes, its work being in $SG_BASE. Every issue the wave carries is read, after the
+# close the API refuses. The landing deletes the wave branch only at the tip it read. A child that entered after that read stays in
+# the branch, and the next pass lands it. The wave branch then goes, its work being in $SG_BASE. Every issue the wave carries is read, after the
 # rebase, from the whole message of each commit the base still lacks (every `Refs #N`, subject or body, named once), and each is closed through the API, has its one delivery comment queued
 # (cqflush.sh posts it), and moves to Done (#375). A close that fails queues no comment, writes no ledger row and moves no
 # card: a delivery the API did not accept is never claimed. That issue stays owed (#475): the landing exits 1 and keeps the wave marker, so a later pass closes it. A landing that cannot rebase, or whose push is refused, lands
-# nothing and closes nothing.
+# nothing and closes nothing. A child that lands a correct part of its issue writes `Partial #N` beside `Refs #N` (#3177): the
+# landing lands that work, closes no such issue, and sends it back to the queue with a requeue fact.
 #
 # The run's completion finds its wave through the marker `start` leaves in $SG_STATE/auto/wave-<run>, and `land` clears it
 # when the wave is in $SG_BASE: the loop's cycle runs `land` for a finished run that has a wave, and never for a run that cut
@@ -262,15 +264,16 @@ for l in open(sys.argv[1]):
 # refs_in_message: the issue numbers a commit message names (#1491), read from stdin, one per line, in order, repeats kept. A
 # `Refs #N` inside an inline backtick span, or between ``` fence lines, is text and names no issue; on a line with an odd backtick
 # count, the text after the last backtick is text. This is the one parser: every reader of a message calls it.
+# An optional first argument names the word read in place of `Refs` (#3177): `refs_in_message Partial` reads `Partial #N`.
 refs_in_message() {
-  awk '
+  awk -v w="${1:-Refs}" '
     /^[ \t]*```/ { fence = !fence; next }
     fence { next }
     {
       line = $0; n = gsub(/`/, "`", line)
       if (n % 2 == 1) { i = length(line); while (substr(line, i, 1) != "`") i--; line = substr(line, 1, i - 1) }
       gsub(/`[^`]*`/, "", line)
-      while (match(line, /Refs #[0-9]+/)) { print substr(line, RSTART + 6, RLENGTH - 6); line = substr(line, RSTART + RLENGTH) }
+      while (match(line, w " #[0-9]+")) { print substr(line, RSTART + length(w) + 2, RLENGTH - length(w) - 2); line = substr(line, RSTART + RLENGTH) }
     }'
 }
 
@@ -1705,6 +1708,17 @@ testonly_book() {
   echo "WAVE-NOTE $w: the test-only wave does not deliver #$testmiss; it stays open and the landing records why on it"
 }
 
+# partial_book <run> <issue> <sha> (#3177): the child reported its issue as partial work, a `Partial #N` line beside its `Refs #N`.
+# The landing lands the work and closes no issue. It writes no landed fact and writes a requeue fact, which is newer than any
+# landed fact of the issue, so `standing` drops it. The issue goes back to Todo as a cap requeue, which counts no failure.
+partial_book() {
+  local run=$1 n=$2 sha=$3 out
+  wave_fact "$run" "$n" refused "the wave landed $w in $base as ${sha:0:10} with partial work for #$n (a Partial #$n line): the issue stays open" keep
+  out=$(ledger requeue "$n" "$run" "$sha" 2>&1) || echo "WAVE-LEDGER #$n refused: $out"
+  requeue "$n" "the wave landed $w in $base as ${sha:0:10}, and its commit names #$n as partial work (Partial #$n): the issue stays open and goes back to the queue; the next run starts from $base" cap
+  echo "WAVE-NOTE $w: the child reported #$n as partial work (Partial #$n); the landing keeps it open"
+}
+
 # commit_refs <clone> <range> (#869, #1474): one line per commit of the range that names an issue. `D <sha> <n>`: the commit
 # names exactly one issue (each `Refs #N` counted once), so it delivers that issue. `A <sha> <n> ...`: it names several, and a
 # cluster child that wrote one commit for its block did not say which issue the commit fixed, so it delivers none of them.
@@ -1813,22 +1827,30 @@ stuck() {
   return 1
 }
 
-# close_early <run> <wave> <run dir> <kept>: the run's wave lands with the children that entered it, and the children of the
+# close_early <run> <wave> <run dir> <kept> [<late>]: the run's wave lands with the children that entered it, and the children of the
 # run that did not enter it go to the run's next wave (#2316, ADR-0145 rule 16). Their card and their dispatch stay as they
 # are, and auto/wave-recut-<run> holds their next cut: the first one that enters cuts the wave from the moved base, and the
 # entry records the new clock. One WAVE CLOSE line names the wave, the limit and the children left out.
 # (#2559) The recut marker keeps the wave on line 1 and the children left out on line 2, and the close starts the age clock
 # of the next cut in auto/wave-start-<run>: a child that never enters holds its issue for at most the age cap (recut_end).
+# (#3183) <late> names the children that entered after the landing read the tip. The wave branch stays, so no recut marker is
+# written and the entry clock stays. Each late child is named in the close line as left out, with the reason.
 close_early() {
-  local run=$1 w=$2 rd=$3 kept=$4 lo="" out="" n m="$SG_STATE/auto/wave-recut-$1"
+  local run=$1 w=$2 rd=$3 kept=$4 late=${5:-} lo="" out="" n m="$SG_STATE/auto/wave-recut-$1"
   # (#2538) A child the run requeued is no child left out: it goes to a new run, so it keeps no recut and no wave marker.
-  for n in $(run_issues "$rd"); do case " $kept " in *" $n "*) ;; *) requeued_in "$run" "$n" || lo="${lo:+$lo }$n";; esac; done
-  mkdir -p "$SG_STATE/auto"; rm -f "$SG_STATE/auto/wave-entry-$run"
-  if [ -n "$lo" ]; then
-    printf '%s\n%s\n' "$w" "$lo" > "$m.tmp" && mv "$m.tmp" "$m"   # the wave that closed early, and its children left out
-    age_clock "$run"   # the age cap bounds the wait for the next cut (#2559)
-    for n in $lo; do out="${out:+$out, }#$n"; done
-  else rm -f "$m" "$SG_STATE/auto/wave-start-$run" "$SG_STATE/auto/wave-ceiling-$run"; fi
+  for n in $(run_issues "$rd"); do case " $kept $late " in *" $n "*) ;; *) requeued_in "$run" "$n" || lo="${lo:+$lo }$n";; esac; done
+  mkdir -p "$SG_STATE/auto"
+  if [ -n "$late" ] || [ -n "${keepwave:-}" ]; then
+    rm -f "$m"   # the wave branch stays and the next landing lands it: no recut marker, and the entry clock keeps its epoch (#3183)
+  else
+    rm -f "$SG_STATE/auto/wave-entry-$run"
+    if [ -n "$lo" ]; then
+      printf '%s\n%s\n' "$w" "$lo" > "$m.tmp" && mv "$m.tmp" "$m"   # the wave that closed early, and its children left out
+      age_clock "$run"   # the age cap bounds the wait for the next cut (#2559)
+    else rm -f "$m" "$SG_STATE/auto/wave-start-$run" "$SG_STATE/auto/wave-ceiling-$run"; fi
+  fi
+  for n in $lo; do out="${out:+$out, }#$n"; done
+  for n in $late; do out="${out:+$out, }#$n (entered after this landing read the tip; it stays in $w for the next landing)"; done
   echo "WAVE CLOSE $w: the oldest entry waited past ${SG_WAVE_ENTRY_WAIT_SECONDS:-1800} s (SG_WAVE_ENTRY_WAIT_SECONDS), so the wave lands with the children that entered; left out: ${out:-none}"
 }
 
@@ -1865,8 +1887,8 @@ deliver() {
     return 1
   fi
   # A wave that closed early keeps its marker while a child of the run is left out (#2316): that child enters the run's
-  # next wave, and that landing is the one that clears the marker.
-  [ -e "$SG_STATE/auto/wave-recut-$run" ] || rm -f "$SG_STATE/auto/wave-$run"
+  # next wave, and that landing is the one that clears the marker. A kept wave (#3183) keeps it too, for the late child.
+  [ -n "${keepwave:-}" ] || [ -e "$SG_STATE/auto/wave-recut-$run" ] || rm -f "$SG_STATE/auto/wave-$run"
   return 0
 }
 
@@ -2029,7 +2051,7 @@ wave_conflict() {
 }
 
 land() {   # <run> [folder]: the wave's landing pass -- the rebase on the base, the one push, and the closes of what it carries.
-  local run=$1 w cards twrc SG_REQUEUE_RUN=$1 testmiss testpaths; w=$(wave_of "$run")
+  local run=$1 w cards twrc SG_REQUEUE_RUN=$1 testmiss testpaths partial; w=$(wave_of "$run")
   [ -n "$run" ] || { echo "WAVE-ERROR wave.sh land wants the run's name"; return 2; }
   # The run's own folder, as active-runs.txt records it: an absolute path (a loop run lives under its issue worktree) or a bare
   # name under the checkout's runs/. The caller passes it; without one the name is read as a bare name.
@@ -2163,11 +2185,13 @@ land() {   # <run> [folder]: the wave's landing pass -- the rebase on the base, 
       # Only a commit that reached the base after the wave was cut is this run's (#822): an issue landed once, then reopened and
       # dispatched again, carries its old `Refs #N` commit in the base, and that commit delivers nothing of this run. The cut is
       # the fork point of the wave branch, read before the rebase moved it.
-      local dispatched="" delivered="" ent cut rows
+      local dispatched="" delivered="" ent cut rows pt="" pdel="" pn
       cut=$(sc merge-base "origin/$w" "origin/$base" 2>/dev/null)
       ent=$(python3 "$here/issue_ledger.py" entered "$SG_REPO" 2>/dev/null | awk -F '\t' -v r="$run" '$1 == r { print $2 }' | tr '\n' ' ')
       # (#869) The commits since the cut deliver by commit_refs: a commit that names several issues delivers none of them.
       rows=$(commit_refs "$S" "${cut:+$cut..}origin/$base")
+      # (#3177) The issues a child reported as partial work in the range: read here, before the scratch clone goes.
+      pt=$(sc log --format=%B "${cut:+$cut..}origin/$base" 2>/dev/null | refs_in_message Partial | sort -un | tr '\n' ' ')
       printf '%s\n' "$rows" | while read -r k sha ns; do
         [ "$k" = A ] && echo "WAVE-NOTE $w: commit ${sha:0:9} names several issues ($ns) and closes none of them"; done
       for n in $(run_issues "$rd"); do
@@ -2210,7 +2234,12 @@ land() {   # <run> [folder]: the wave's landing pass -- the rebase on the base, 
         fi
         rm -rf "$S"; return 1
       fi
-      sc push -q origin ":refs/heads/$w" >/dev/null 2>&1 || echo "WAVE-NOTE branch $w was not deleted" >&2
+      # (#3183) The wave branch goes only at the tip this pass read: a child that entered after that read keeps the branch, and
+      # the next pass lands it. No book is written, and the marker stays.
+      local wt0 wrc
+      wt0=$(sc rev-parse -q --verify "refs/remotes/origin/$w")
+      wave_delete "$w" "$wt0"; wrc=$?
+      if [ "$wrc" = 1 ]; then echo "WAVE WAIT $w: a child entered at ${WAVE_NEWTIP:0:9} after this pass read the tip ${wt0:0:9}; the wave lands on a later pass"; rm -rf "$S"; return 1; fi
       sha=$(sc rev-parse "origin/$base"); rm -rf "$S"; rm -f "$SG_STATE/auto/wave-start-$run" "$SG_STATE/auto/wave-ceiling-$run" "$SG_STATE/auto/wave-pause-$run" "$refused"; tipred_clear "$w"
       if [ -n "$landed" ]; then
         echo "WAVE $w already landed in $base (its tip is in the base; the wave branch is deleted${dispatched:+; the run was dispatched for $dispatched})"
@@ -2237,6 +2266,12 @@ land() {   # <run> [folder]: the wave's landing pass -- the rebase on the base, 
           cap_hold "$run" "$rd" "$n" "$why";; esac; done
         retire_run "$run" || true   # the run ends before its issues go back to the queue; a hold retries on a later pass (#1970)
       fi
+      # (#3177) A child that reported its issue as partial work keeps it open: partial_book books it, and the issue leaves the
+      # delivered list. The undel and orphan reads above still counted it as delivered.
+      for pn in $delivered; do
+        case " $pt " in *" $pn "*) partial_book "$run" "$pn" "$sha";; *) pdel="${pdel:+$pdel }$pn";; esac
+      done
+      delivered=$pdel
       # An early close of a wave with nothing ahead of it (#2316): it writes the same close line and keeps the run's wave
       # for the children left out. Nothing is requeued and no run is retired: they are still the run's own work.
       [ "$early" = 1 ] && [ "$capped" != 1 ] && close_early "$run" "$w" "$rd" "$delivered"
@@ -2316,6 +2351,8 @@ land_read() {
     # the cluster child did not say which it fixed, so those issues are named and requeued below, never closed.
     rows=$(commit_refs "$S" "$1..$2")
     anyref=$(sc log --format=%B "$1..$2" 2>/dev/null | refs_in_message | wc -l | tr -d ' ')   # a RED commit's Refs counts here (#1003)
+    # (#3177) The issues a child reported as partial work (`Partial #N`): land_books keeps each open and books it (partial_book).
+    partial=$(sc log --format=%B "$1..$2" 2>/dev/null | refs_in_message Partial | sort -un | tr '\n' ' ')
     issues=$(printf '%s\n' "$rows" | awk '$1 == "D" { print $3 }' | sort -un | tr '\n' ' ')
     amb=$(printf '%s\n' "$rows" | awk '$1 == "A" { for (i = 3; i <= NF; i++) print $i }' | sort -un | tr '\n' ' ')
     # (#1474) The one issue a wave names closes when its only Refs sit on a test-only RED commit and a fix commit names none: the
@@ -2331,12 +2368,47 @@ land_read() {
     fi
 }
 
+# wave_delete <wave> <tip read> (#3183): the wave branch goes only at the tip the landing read. A child that enters after that
+# read moves the tip, and the lease refuses the delete. WAVE_NEWTIP is set to the tip the branch holds then, or left empty.
+# Returns 0 when the branch is gone, 1 when a child entered after the read, and 2 when the delete failed for another cause.
+# An empty <tip read> keeps the unleased delete. It uses the caller's sc.
+wave_delete() {
+  local w=$1 seen=$2 lsr nt
+  WAVE_NEWTIP=""
+  if [ -z "$seen" ]; then
+    sc push -q origin ":refs/heads/$w" >/dev/null 2>&1 || echo "WAVE-NOTE branch $w was not deleted" >&2
+    return 0
+  fi
+  sc push -q --force-with-lease="refs/heads/$w:$seen" origin ":refs/heads/$w" >/dev/null 2>&1 && return 0
+  lsr=$(sc ls-remote origin "refs/heads/$w" 2>/dev/null) || { echo "WAVE-NOTE branch $w was not deleted" >&2; return 2; }
+  nt=$(printf '%s\n' "$lsr" | cut -f1)
+  [ -n "$nt" ] || return 0   # the branch is already gone
+  [ "$nt" = "$seen" ] && { echo "WAVE-NOTE branch $w was not deleted" >&2; return 2; }
+  sc fetch -q origin "+refs/heads/$w:refs/remotes/origin/$w" >/dev/null 2>&1 || true
+  WAVE_NEWTIP=$nt
+  return 1
+}
+
 # land_books: what follows a wave's push to the base -- the wave branch goes, and the issues it carries close. It reads the
 # caller's run, w, rd, S, sha, rows, issues, amb, anyref, nontest, capped, dropped and tipobl, so `land` and `land_batch`
 # (#2058) share one path after the push.
+# (#3183) The wave branch goes at the tip read here. A child that entered after that read is "late": its issue does not close,
+# the branch and its marker stay, and the next landing lands it (WAVE KEPT, exit 1).
 land_books() {
-  sc push -q origin ":refs/heads/$w" >/dev/null 2>&1 || echo "WAVE-NOTE branch $w was not deleted" >&2
+  local wt0 wrc late="" keepwave="" rset x keep=""
+  wt0=$(sc rev-parse -q --verify "refs/remotes/origin/$w")
+  wave_delete "$w" "$wt0"; wrc=$?
+  if [ "$wrc" = 1 ]; then
+    keepwave=1
+    if sc merge-base --is-ancestor "$wt0" "$WAVE_NEWTIP" 2>/dev/null; then late=$(refs_of "$S" "$wt0..$WAVE_NEWTIP")
+    else late=$(refs_of "$S" "$sha..$WAVE_NEWTIP"); fi
+    late=${late% }   # refs_of ends its list with a space
+    # A late commit names an issue of this run only: an issue of another run is not this wave's work.
+    rset=$(run_issues "$rd" | tr '\n' ' ')
+    if [ -n "${rset// /}" ]; then keep=""; for x in $late; do case " $rset " in *" $x "*) keep="${keep:+$keep }$x";; esac; done; late=$keep; fi
+  fi
   rm -f "$SG_STATE/auto/wave-start-$run" "$SG_STATE/auto/wave-ceiling-$run" "$SG_STATE/auto/wave-pause-$run"; tipred_clear "$w"   # the wave is in $base; wave-$run goes once every issue is delivered (deliver)
+  if [ -n "$keepwave" ]; then age_clock "$run"; fi   # the kept wave gets a fresh age cap and ceiling (#3183)
   sg_base_red "$base" >/dev/null   # the base right after the push (#786): a red head the wave lands on is reported now
   printf '%s\n' "$rows" | while read -r k sha ns; do
     [ "$k" = A ] && echo "WAVE-NOTE $w: commit ${sha:0:9} names several issues ($ns) and closes none of them"; done
@@ -2368,7 +2440,7 @@ land_books() {
   # A wave that closed early (#2316, ADR-0145 rule 16): the children that entered land here, and the children of the run
   # that did not enter it go to the run's next wave with their card and their dispatch as they are. The close writes one
   # line and leaves the marker for the later wave when a child is left out; deliver below keeps it for that landing.
-  [ "$early" = 1 ] && [ "$capped" != 1 ] && close_early "$run" "$w" "$rd" "$issues $amb $ent $dropped"
+  [ "$early" = 1 ] && [ "$capped" != 1 ] && close_early "$run" "$w" "$rd" "$issues $amb $ent $dropped" "$late"
   # The wave is in $base: each issue it carries closes through the API, and its one delivery comment is queued, never posted
   # (cqflush.sh keeps one per issue, edited in place, #328). Each card reads the delivered column, which is what the landing
   # means: Closed on the shipped vocabulary, which has no Done (#468), Done otherwise. A refused write is named, never dropped. Only a
@@ -2390,6 +2462,11 @@ land_books() {
     kept=""; for n2 in $issues; do case " $dropped " in *" $n2 "*) echo "WAVE-NOTE $w: the tip check dropped the child of #$n2; the landing closes none of them";; *) kept="${kept:+$kept }$n2";; esac; done
     issues=$kept
   fi
+  # (#3183) An issue with a late commit outside the base does not close in this pass: the next landing closes it.
+  if [ -n "$late" ]; then
+    kept=""; for n2 in $issues; do case " $late " in *" $n2 "*) echo "WAVE-NOTE $w: #$n2 has a commit that entered after the tip read; it closes on the next pass";; *) kept="${kept:+$kept }$n2";; esac; done
+    issues=$kept
+  fi
   # (#1003) A wave whose commits name no issue at all (no `Refs #N` in any commit, a RED one included) closes the issues its run
   # was dispatched for, read from the run's own request (run_issues, one source), and clears their dispatch markers: the run
   # ended and its work is in $base, so nothing else would free them. Only an issue whose child entered the wave closes (`ent`,
@@ -2398,7 +2475,7 @@ land_books() {
   # rule above. A run whose issues cannot be read, or a multi-issue run with no entered child, closes nothing, and one line names the run.
   local fb="" cand="" n3
   if [ -z "$issues" ] && [ "${anyref:-0}" = 0 ]; then
-    for n3 in $dset; do case " $rq " in *" $n3 "*) continue;; esac
+    for n3 in $dset; do case " $rq $late " in *" $n3 "*) continue;; esac
       case " $dropped " in *" $n3 "*) echo "WAVE-NOTE $w: the tip check dropped the child of #$n3; the landing closes none of them";; *) cand="${cand:+$cand }$n3";; esac; done
     if [ -z "${dset// /}" ]; then
       echo "WAVE-NOTE $w: no commit names an issue (no Refs), and the issues of run $run cannot be read ($rd/request.txt, $rd/record.jsonl), so the landing closes nothing"
@@ -2414,6 +2491,13 @@ land_books() {
       echo "WAVE-NOTE $w: no commit names an issue (no Refs), and no issue of run $run has an entered child it did not requeue, so the landing closes nothing"
     fi
   fi
+  # (#3177) A child that reports its issue as partial work (`Partial #N` beside `Refs #N`) keeps the issue open. partial_book
+  # books it, and the issue leaves `issues`: no close, landed fact or delivery comment follows for it. An issue that left
+  # `issues` above (outside the dispatch set, or dropped by the tip check) is never booked here.
+  local pbooked="" n2b
+  kept=""
+  for n2b in $issues; do case " $partial " in *" $n2b "*) partial_book "$run" "$n2b" "$sha"; pbooked="${pbooked:+$pbooked }$n2b";; *) kept="${kept:+$kept }$n2b";; esac; done
+  issues=$kept
   # (#2418) A test-only wave whose issue asks for more than a test change keeps the issue open, and testonly_book records
   # why on the issue. A batch landing reaches it for each of its runs, from that run's own range.
   testonly_book "$run"
@@ -2421,8 +2505,9 @@ land_books() {
   # commit deliver nothing (#533), a commit that names several issues closes none of them (#869), and the rest are Refs outside
   # the dispatch set or dropped by the tip check.
   local reason=""
-  if [ -z "$issues" ] && [ "${anyref:-0}" -gt 0 ]; then
-    if [ -n "$amb" ]; then reason="a commit names several issues, so it closes none of them"
+  if [ -z "$issues" ] && { [ "${anyref:-0}" -gt 0 ] || [ -n "$pbooked" ]; }; then
+    if [ -n "$pbooked" ]; then reason="the child reported #${pbooked// /, #} as partial work, so the issue stays open"
+    elif [ -n "$amb" ]; then reason="a commit names several issues, so it closes none of them"
     elif [ -n "$testmiss" ]; then reason="the wave changes test files only, and issue #$testmiss asks for more than a test change; it stays open with the missing part recorded"
     elif [ -z "$nontest" ]; then reason="the wave changes test files only, so its Refs deliver nothing (#533)"
     else reason="the Refs of the wave name no issue it delivers"; fi
@@ -2434,6 +2519,10 @@ land_books() {
   elif [ -n "$reason" ]; then echo "WAVE-NOTE $w: the landing closes no issue, because $reason"
     echo "WAVE $w $sha landed in $base (no issue closed: $reason)"
   else echo "WAVE $w $sha landed in $base (no issue named: the wave carries no Refs)"; fi
+  if [ -n "$keepwave" ]; then
+    echo "WAVE KEPT $w: ${late:+#${late// /, #} }entered at ${WAVE_NEWTIP:0:9} after this landing read the tip ${wt0:0:9}; the wave branch stays, and the next pass lands it"
+    return 1
+  fi
   return 0
 }
 
@@ -2505,7 +2594,7 @@ land_queue() {
 land_batch() {
   local -a rs=() rds=() ws=() tips=() ers=() erds=() kr=() krd=() kw=()
   local S i out fo try=1 of clog rc oc bstart ids k run w rd sha capped=0 early=0 dropped="" tipobl="" brc=0 self0 selfrd er erd hid why
-  local rows issues anyref rfs nontest bcards c twrc testmiss testpaths SG_REQUEUE_RUN
+  local rows issues anyref rfs nontest bcards c twrc testmiss testpaths partial SG_REQUEUE_RUN
   local pastred="" red rh full noncarry
   while [ $# -ge 2 ]; do
     rd=$2; case "$rd" in /*) ;; *) rd="runs/${rd##*/}";; esac
@@ -2635,10 +2724,10 @@ land_batch() {
     k=$bstart; [ "$i" = 0 ] || k=${tips[$((i - 1))]}
     # (#2418) Each run of the batch takes the test-only decision over its own range, with the two fields cleared first, so
     # testonly_book books that run's issue and never a value the run before it left.
-    testmiss=""; testpaths=""
+    testmiss=""; testpaths=""; partial=""
     if [ "$run" = "$self0" ]; then land_read "$k" "$sha"; testonly_read "$k" "$sha"; land_books; brc=$?
     else
-      { testmiss=""; testpaths=""; land_read "$k" "$sha"; testonly_read "$k" "$sha"; land_books; } 2>&1 | sed "s|^|BATCH $run: |"
+      { testmiss=""; testpaths=""; partial=""; land_read "$k" "$sha"; testonly_read "$k" "$sha"; land_books; } 2>&1 | sed "s|^|BATCH $run: |"
       [ "${PIPESTATUS[0]}" = 0 ] && : > "$SG_STATE/auto/wland-$run"
     fi
   done

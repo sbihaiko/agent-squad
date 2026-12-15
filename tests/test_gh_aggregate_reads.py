@@ -17,6 +17,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -403,3 +404,29 @@ def test_a_blocker_page_with_more_pages_is_recorded_as_missing():
 def test_a_blocker_page_with_no_more_pages_is_recorded_complete():
     issue = ghread.read(ISSUES_ROUTE, transport=stub(0, _edge_envelope(False))).answer[0]
     assert issue["blocked_by_complete"] is True
+
+
+# --- #3173: the issue fact carries the state of its parent -------------------------------------------------------------
+
+
+def _parent_envelope(parents: list) -> str:
+    nodes = []
+    for number, parent in enumerate(parents, start=60):
+        nodes.append({
+            "number": number, "title": "Parent state", "state": "OPEN", "body": "", "labels": {"nodes": []},
+            "repository": {"nameWithOwner": "o/r"}, "parent": parent,
+            "blockedBy": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+        })
+    return json.dumps({"data": {"repository": {"issues": {"pageInfo": {"hasNextPage": False}, "nodes": nodes}}}})
+
+
+def test_the_issue_fact_carries_the_state_of_its_parent():
+    envelope = _parent_envelope([{"number": 84, "state": "CLOSED"}, None, {"number": 84}])
+    issues = ghread.read(ISSUES_ROUTE, transport=stub(0, envelope)).answer
+    assert issues[0]["parent"] == 84 and issues[0]["parent_state"] == "closed"
+    assert issues[1]["parent"] is None and issues[1]["parent_state"] is None
+    assert issues[2]["parent"] == 84 and issues[2]["parent_state"] is None, "a parent with no state is unread"
+
+
+def test_the_open_issue_query_asks_for_the_state_of_the_parent():
+    assert re.search(r"parent\s*\{[^}]*\bstate\b", ghread._ISSUE_FIELDS), ghread._ISSUE_FIELDS

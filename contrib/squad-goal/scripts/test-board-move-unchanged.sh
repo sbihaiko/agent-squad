@@ -144,4 +144,12 @@ export SG_BOARD_ITEM_HINTS='{"2002":"ITEM2002"}'; o=$(run o 4 Doing 2002 2>&1); 
 [ "$rc" -eq 0 ] && [ "$(patches)" = 0 ] && ok "a hinted move to the column the card already holds sends no PATCH" || ko "hinted same-column move: exit $rc, $(patches) PATCH: $o"
 [ "$(reads)" = 0 ] && ok "a hinted move to the held column sends no whole-board read" || ko "whole-board reads for a hinted same-column move: $(reads)"
 [ "$(nodes)" = 1 ] && ok "the held column is settled by the card's own node read, and no proving read follows" || ko "node reads for a hinted same-column move: $(nodes)"
+# A move with no SG_REPO is refused before any read or write (#3171): one project holds several repositories, and an issue
+# number names a card only inside one of them, so the move names no card and sends no request.
+printf '2001\tTodo\n2002\tDoing\n2003\tTodo\n' > "$T/cards.tsv"; rm -f "$T/reads" "$T/nodes" "$T/patches" "$T/st/rest-known-o-4.json"
+pb=$(patches); nb=$(nodes); rb=$(reads)
+o=$(env -u SG_CHECKOUT -u SG_REPO SG_STATE="$T/st" SG_BOARD_READ_BACKOFF=0 python3 "$T/s-board.py" o 4 Doing 2001 2>&1); rc=$?
+[ "$rc" -ne 0 ] && [ "$(patches)" = "$pb" ] && [ "$(nodes)" = "$nb" ] && [ "$(reads)" = "$rb" ] && ok "a move with no SG_REPO sends no read and no PATCH" || ko "no-repo move: exit $rc, $(patches) PATCH, $(nodes) node reads: $o"
+[ ! -e "$T/st/rest-known-o-4.json" ] && ok "a move with no SG_REPO writes no item map" || ko "no-repo move wrote the item map"
+case "$o" in *SG_REPO*) ok "a move with no SG_REPO names SG_REPO in its refusal";; *) ko "refusal does not name SG_REPO: $o";; esac
 rm -rf "$T"; exit $fail

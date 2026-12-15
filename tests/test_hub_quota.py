@@ -100,6 +100,7 @@ def pass_env(hub, monkeypatch, tmp_path):
     state = tmp_path / "state"
     state.mkdir()
     monkeypatch.setenv("SG_STATE", str(state))
+    monkeypatch.setattr(hub, "STATE", state, raising=False)   # the hub reads its own state dir, captured at load (#3168)
     gh = Gh()
     monkeypatch.setattr(hub.subprocess, "run", gh)
     monkeypatch.setattr(hub, "board_seam", lambda: _Seam())

@@ -42,6 +42,7 @@ def board(moves=None):
         if fz: row["fz"] = fz
         if _columns_module.SPEC_LABEL in row["l"]: row["sp"] = True   # a spec is an issue with the spec label: the Specs filter reads this
         if isinstance(i.get("pa"), int): row["pa"] = i["pa"]   # the parent spec the read carried (#829): the swimlane groups by it, with no read of its own (#890)
+        elif i.get("pau"): row["pau"] = True   # the parent was not read, never "no spec" (ADR-0142, #3168)
         # The owner's one move (#560): a card the rule marks promotable carries the arrow that starts it, a spec included:
         # the owner's move starts the spec and its open Backlog tickets follow (ADR-0142 section 6, #838). The rule lives
         # here, not in the page: the card renders the fact its row carries (ADR-0137). `pmt` names the column the move

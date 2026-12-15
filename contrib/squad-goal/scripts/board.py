@@ -53,7 +53,7 @@ $SG_STATE/board-moves.json by that same step: one entry per item, the column it 
 later move of the same item. The file is formed in a temp file beside it and renamed, so a reader sees the old record
 or the new one, never a part-written one (ADR-0030). Each proved move also appends one transition (card, from, to, instant, repository)
 to `$SG_STATE/board-transitions.<owner>_<name>.jsonl`, the record of its repository (#897). A skipped or unproven move records nothing, and a holder or
-test-case write records nothing."""
+test-case write records nothing. A run with no SG_REPO is refused before any read: an issue number names a card only inside one repository (#3171)."""
 import fcntl, importlib, json, os, pathlib, sys, time
 from board_columns import HOLD, RESET_LABEL, canonical, option_name, past, refused_for_automated, reset_comment
 from issue_state import KindGap, NotCarried, ReadFailure, board_state
@@ -62,6 +62,7 @@ args = args[1:] if add or run_fields or clear_run or test_case or remove or proo
 owner, num = args[0], args[1]
 st = pathlib.Path(os.environ["SG_STATE"])
 state = board_state(owner=owner, project=num, kind=None)   # the move is asked for an owner the caller names, so the carrier says whether it is a user or an org (cached a month)
+if not state.binding.repo: sys.exit("board.py: SG_REPO is not set; an issue number names a card only inside one repository, and one project holds several, so no card is read or written (#3171)")
 
 def _limit_value(v):
     """A limit as a whole number above 0, or None for no limit: a settings value may arrive as text, and neither a zero

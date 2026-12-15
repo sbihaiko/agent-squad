@@ -185,4 +185,35 @@ r=$(cd "$T/co" && SG_REQUEUE_CAP=1 SG_REQUEUE_RUN=run-30 bash "$T/s/wave.sh" req
 case "$r" in *"WAVE STOP #301"*) ok "EW12: the requeue cap stops #301";; *) ko "EW12: no stop: '$r'";; esac
 [ -z "$(gone run-30)" ] && ok "EW12: the stopped child leaves the recut, and no marker stays" || ko "EW12: markers stay:$(gone run-30)"
 
+# EW13 (#3183): a child that enters while the landing runs its tip gate stays in the wave and lands on the next pass. The landing
+# reads the wave tip before the gate; the child's push moves the tip past that read. The landing deletes the wave branch only at
+# the tip it read, so the late child's commit stays in the branch, and the next pass lands it. Run 31 and issues 340 and 341
+# keep clear of the ledger facts the cases above write.
+echo "EW13 (#3183): a child that enters while the landing runs its tip gate stays in the wave and lands on the next pass"
+W31=wave/run-31; start2 run-31 >/dev/null; child 340 g340 "origin/$W31"; en2 run-31 340 >/dev/null
+mkdir -p "$T/co/runs/run-31"
+printf '%s\n%s\n' \
+  '{"event": "spawn_accepted", "child": "a", "definition": {"prompt": "GitHub issue #340 work"}}' \
+  '{"event": "spawn_accepted", "child": "b", "definition": {"prompt": "GitHub issue #341 work"}}' > "$T/co/runs/run-31/record.jsonl"
+child 341 g341 "origin/$W31"; REV_BASE=$W31 rev 341   # the sibling is ready to enter; it has not entered yet
+printf '%s\n' "$(( $(date +%s) - 1801 ))" > "$T/st/auto/wave-entry-run-31"
+# The race: the first tip gate enters #341 into the wave, once. The literal paths keep the eval independent of this shell's vars.
+late31g="[ -e '$T/late31' ] || { : > '$T/late31'; (cd '$T/c341' && env -u SG_GATE_CALLER -u SG_GATE_WAVE SG_WAVE_GATES=true bash '$T/s/wave.sh' enter run-31 341) >/dev/null 2>&1; }; true"
+: > "$T/gh.log"
+export SG_WAVE_TIP_GATES="$late31g"; r=$(land2 run-31 2>&1); rc=$?; unset SG_WAVE_TIP_GATES
+[ $rc = 1 ] && ok "EW13: a landing that read the tip before a late entry exits 1" || ko "EW13: exit $rc: '$r'"
+$O cat-file -e dev:g340 2>/dev/null && ok "EW13: the child that entered before the read is in dev" || ko "EW13: #340 is not in dev"
+$O cat-file -e dev:g341 2>/dev/null && ko "EW13: the late child is in dev" || ok "EW13: dev does not hold the late child"
+/usr/bin/grep -q 'issues/340 -f state=closed' "$T/gh.log" && ok "EW13: the landed child's issue is closed" || ko "EW13: #340 is not closed"
+/usr/bin/grep -q 'issues/341 -f state=closed' "$T/gh.log" && ko "EW13: the late child's issue was closed" || ok "EW13: the late child's issue is not closed"
+case "$r" in *"left out: none"*) ko "EW13: the close line says 'left out: none': '$r'";; *) ok "EW13: the close line does not say 'left out: none'";; esac
+printf '%s\n' "$r" | /usr/bin/grep "WAVE CLOSE $W31" | /usr/bin/grep -q 'left out:.*#341' && ok "EW13: the close line names #341 after 'left out:'" || ko "EW13: no close line names #341: '$r'"
+$O cat-file -e "$W31:g341" 2>/dev/null && ok "EW13: the wave branch still holds the late child" || ko "EW13: the wave branch lost the late child"
+[ -e "$T/st/auto/wave-run-31" ] && [ ! -e "$T/st/auto/wave-recut-run-31" ] && ok "EW13: the wave marker stays and no recut marker is written" || ko "EW13: markers: wave=$(ls "$T/st/auto" | /usr/bin/grep run-31 | tr '\n' ' ')"
+: > "$T/gh.log"
+r=$(land2 run-31 2>&1); rc=$?
+[ $rc = 0 ] && $O cat-file -e dev:g341 2>/dev/null && ok "EW13: the next pass lands the late child (exit 0)" || ko "EW13: next pass exit $rc: '$r'"
+/usr/bin/grep -q 'issues/341 -f state=closed' "$T/gh.log" && ok "EW13: the next pass closes the late child's issue" || ko "EW13: #341 is not closed on the next pass"
+[ ! -e "$T/st/auto/wave-run-31" ] && ok "EW13: the run's wave marker goes after the next pass" || ko "EW13: the wave marker survives the next pass"
+
 rm -rf "$T"; [ $fail = 0 ] && { printf 'TDD GREEN\n'; exit 0; } || { printf 'TDD RED\n'; exit $fail; }

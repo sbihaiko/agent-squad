@@ -2,6 +2,7 @@
 
 A key names an issue by its repository and number, "owner/repo#12". An edge (blocked, blocker) makes `blocked` wait on
 `blocker`. A parent waits on each child it has not delivered, so a child that waits on its parent closes a cycle.
+A closed parent waits on nothing.
 Nothing here calls GitHub: every answer comes from the graph the caller already read.
 """
 from __future__ import annotations
@@ -32,7 +33,8 @@ def _done(nd):
 
 
 def _implicit(graph):
-    return [(nd["parent"], c) for c, nd in graph.items() if nd["parent"] and not _done(nd)]
+    return [(nd["parent"], c) for c, nd in graph.items()
+            if nd["parent"] and not _done(nd) and not _done(graph.get(nd["parent"]))]
 
 
 def _component(edges, seeds):
@@ -149,7 +151,8 @@ def validate(graph, proposed=()):
 
 
 def graph_of(issues, repo=None):
-    """The graph of the reads a pass holds: one node per listed issue, one per edge target it cannot list."""
+    """The graph of the reads a pass holds: one node per listed issue, one per edge target it cannot list, and one per
+    closed parent it cannot list."""
     graph = {}
     for i in issues:
         labels = {label.get("name") for label in i.get("labels") or [] if isinstance(label, dict)}
@@ -167,6 +170,9 @@ def graph_of(issues, repo=None):
             if k not in graph:
                 closed = e.get("state") != "open"
                 graph[k] = node(open=not closed, delivered=closed, read=closed)
+    for i in issues:   # a parent the read states closed joins the graph as a delivered node, so it waits on nothing (#3173)
+        if i.get("parent") and i.get("parent_state") == "closed":
+            graph.setdefault(key(i.get("repo", repo), i["parent"]), node(open=False, delivered=True))
     return graph
 
 
