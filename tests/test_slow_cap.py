@@ -328,6 +328,22 @@ def test_a_wave_case_that_lands_a_child_in_a_real_repository_carries_the_heavy_m
     assert missing == [], f"these cases land a child in a real repository and carry no heavy mark: {missing}"
 
 
+def test_a_slack_save_case_that_builds_a_repository_carries_the_heavy_mark():
+    """#3193: every case below builds a real repository, clones it and lands commits through git subprocesses. The
+    serial shard on stg pushed one call to 2.1 s, past the 2 s line an unmarked call is held to, and the git work is
+    what each call does. These cases cross the 1 s line on this machine; their sibling above carries the mark already."""
+    from tests import test_hub_slack_save as slack
+
+    landing = [
+        slack.test_a_save_reads_the_committed_diff_from_the_synced_worktree,
+        slack.test_a_save_after_a_later_landing_advances_the_worktree,
+        slack.test_a_save_after_a_later_landing_lands_the_owners_committed_file,
+        slack.test_the_read_after_a_save_shows_the_saved_file_and_the_next_save_keeps_it,
+    ]
+    missing = [_test.__name__ for _test in landing if not _heavy_marked(_test)]
+    assert missing == [], f"these cases build a real git repository and carry no heavy mark: {missing}"
+
+
 def test_nested_pytest_checks_explain_their_slow_marker():
     checks = NESTED_CHECKS
     assert {_test.__name__: _slow_reason(_test) for _test in checks} == {
