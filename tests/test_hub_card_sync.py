@@ -406,7 +406,8 @@ def test_a_spec_press_links_a_child_whose_read_failed_to_its_spec(hub, monkeypat
     one = hub.read_one_card
 
     def flaky(num):
-        if num == 13: raise RuntimeError("refused")   # #3168: the one card whose read failed
+        if num == 13:   # #3168: the one card whose read failed
+            raise RuntimeError("refused")
         return one(num)
 
     monkeypatch.setattr(hub, "read_one_card", flaky)
