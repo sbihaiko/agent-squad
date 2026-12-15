@@ -6,7 +6,7 @@
 # that branch moved.
 # Then the issue is closed through the API, the one delivery comment is queued (cqflush.sh posts it), and the card moves to Done.
 #
-# A branch is landed when, and only when, it names an open issue (a closed one that a sibling landed is named once, #3174), the review of its tip approved (#357),
+# A branch is landed when, and only when, it names an open issue (a closed one whose tip the base does not carry is named once, #3174), the review of its tip approved (#357),
 # and every check run on its tip finished
 # in success, skipped or neutral, or, with zero check runs while CI is off, the local gate passed at the tip rebased onto $SG_LAND_BRANCH (#385).
 # A red base holds a branch unless the tip is on top of the red head (#809): then its own evidence proves the fix, and one line says so.
@@ -336,29 +336,32 @@ round_empty() { local k run
   run=$(cat "$A/branchfix-$k-${2:0:9}" 2>/dev/null); [ -n "$run" ] && [ ! -e "$A/branchfix-push-$run" ] || return 1
   [ "$(/usr/bin/git ls-remote "$remote" "refs/heads/$1" 2>/dev/null | awk '{print $1}')" = "$2" ] && printf '%s\n' "$run"; }
 
-# closed_report (#3174): a work branch whose issue is closed lands nothing (#367). When another ref landed that issue, and the base
-# does not carry the branch tip, the branch is named once: one REFUSE line and one status comment. Any other closed issue stays
-# silent, because it is old work (#367).
-closed_report() { local sha br i k lj sib st full
+# closed_report (#3174): a work branch whose issue is closed lands nothing (#367). When the base does not carry the branch tip,
+# the branch is named once: one REFUSE line and one status comment. A tip the base carries is not orphan work and stays silent.
+# $wb_closed already proves the closed state: the open-issue list did not name the issue.
+closed_report() { local sha br i k lj sib brhead landhead
   [ -n "$wb_closed" ] || return 0
-  lj=$(python3 "$here/issue_ledger.py" landed "$SG_REPO" 2>/dev/null) || return 0
-  [ -n "$lj" ] || return 0
+  lj=$(python3 "$here/issue_ledger.py" landed "$SG_REPO" 2>/dev/null) || lj=
   while read -r sha br i; do
     [ -n "$br" ] || continue
     k=$(printf '%s' "$br" | tr / _)
     [ -e "$A/branchland-refuse-$k-${sha:0:9}-closed" ] && continue
     [ -e "$A/branchland-carried-$k-${sha:0:9}" ] && continue
+    /usr/bin/git -C "$SG_CHECKOUT" fetch -q "$remote" "refs/heads/$br" >/dev/null 2>&1 || continue
+    brhead=$(/usr/bin/git -C "$SG_CHECKOUT" rev-parse -q --verify FETCH_HEAD) || continue
+    [ "$brhead" = "$sha" ] || continue
+    /usr/bin/git -C "$SG_CHECKOUT" fetch -q "$remote" "refs/heads/$land" >/dev/null 2>&1 || continue
+    landhead=$(/usr/bin/git -C "$SG_CHECKOUT" rev-parse -q --verify FETCH_HEAD) || continue
+    if /usr/bin/git -C "$SG_CHECKOUT" merge-base --is-ancestor "$sha" "$landhead" 2>/dev/null; then touch "$A/branchland-carried-$k-${sha:0:9}"; continue; fi
     sib=$(printf '%s\n' "$lj" | awk -F'\t' -v n="$i" -v b="$br" '$2==n && $1!=b {print $1}' | head -1)
-    [ -n "$sib" ] || continue
-    /usr/bin/git -C "$SG_CHECKOUT" fetch -q "$remote" "+refs/heads/$land:refs/sg-orphan/$land" "+refs/heads/$br:refs/sg-orphan/$k" >/dev/null 2>&1 || continue
-    full=$(/usr/bin/git -C "$SG_CHECKOUT" rev-parse -q --verify "refs/sg-orphan/$k^{commit}") || continue
-    [ "$full" = "$sha" ] || continue
-    if /usr/bin/git -C "$SG_CHECKOUT" merge-base --is-ancestor "$sha" "refs/sg-orphan/$land" 2>/dev/null; then touch "$A/branchland-carried-$k-${sha:0:9}"; continue; fi
-    st=$(gh_api "repos/$SG_REPO/issues/$i" -q '.state // empty' 2>/dev/null | tr 'A-Z' 'a-z')
-    [ "$st" = closed ] || continue
-    say refuse "$br" "$sha" closed "issue #$i is closed ($sib landed it), so ${sha:0:9} does not land; reopen #$i to land it, or delete the branch"
     mkdir -p "$SG_STATE/cq"
-    printf 'Status update — branch %s @ %s does not land: #%s is closed, because %s landed it, and the landing pass lands only a branch of an open issue (#367). Reopen #%s to land it, or delete the branch.\n' "$br" "${sha:0:9}" "$i" "$sib" "$i" > "$(sg_cq_status "$i" "branchlandclosed$$")"
+    if [ -n "$sib" ]; then
+      say refuse "$br" "$sha" closed "issue #$i is closed ($sib landed it), so ${sha:0:9} does not land; reopen #$i to land it, or delete the branch"
+      printf 'Status update — branch %s @ %s does not land: #%s is closed, because %s landed it, and the landing pass lands only a branch of an open issue (#367). Reopen #%s to land it, or delete the branch.\n' "$br" "${sha:0:9}" "$i" "$sib" "$i" > "$(sg_cq_status "$i" "branchlandclosed-${sha:0:9}")"
+    else
+      say refuse "$br" "$sha" closed "issue #$i is closed, so ${sha:0:9} does not land; reopen #$i to land it, or delete the branch"
+      printf 'Status update — branch %s @ %s does not land: #%s is closed, and the landing pass lands only a branch of an open issue (#367). Reopen #%s to land it, or delete the branch.\n' "$br" "${sha:0:9}" "$i" "$i" > "$(sg_cq_status "$i" "branchlandclosed-${sha:0:9}")"
+    fi
   done <<EOT
 $wb_closed
 EOT

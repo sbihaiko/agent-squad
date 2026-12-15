@@ -28,7 +28,6 @@ case "\$*" in
   *"issues(states: OPEN"*) n=\$(for x in \${OPEN:-7}; do printf '{"number":%s,"title":"t","body":"","state":"OPEN"},' "\$x"; done); [ -n "\${LANDBUG:-}" ] && n="\$n{\"number\":\$LANDBUG,\"title\":\"t\",\"body\":\"\",\"state\":\"OPEN\",\"labels\":{\"nodes\":[{\"name\":\"\${LANDBUG_LABEL:-loop-bug:landing}\"}]}},"; echo "{\"data\":{\"repository\":{\"issues\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[\${n%,}]}}}}";;
   *"/actions/runs/"*"/jobs"*) echo '{"total_count":1,"jobs":[{"name":"check (3.11)","status":"completed","conclusion":"failure","steps":[{"name":"Run tests","number":1,"conclusion":"failure"}]}]}';;
   *"/check-runs"*) d=\$(/usr/bin/git -C $T/origin.git rev-parse -q --verify refs/heads/dev); x=\${CHECKS:-{\"check_runs\":[]\}}; case "\$*" in *"/commits/\$d/"*) x=\${BASECHECKS:-\$x};; esac; echo "\$x";;
-  *"issue(number: 7)"*) [ -e "$T/i7closed" ] && echo '{"data":{"repository":{"i7":{"number":7,"title":"t","body":"","state":"CLOSED","labels":{"nodes":[]},"blockedBy":{"nodes":[]},"comments":{"nodes":[]}}}}}' || echo '{}';;
   *"issues/8/labels"*) [ -z "\${LABELFAIL:-}" ] || exit 1;;
   *"issues/7/comments"*) cat > "$T/comment.body"; echo '{"id":1}';;
   *"issues/7"*) echo '{"number":7,"state":"closed"}';;
@@ -72,12 +71,15 @@ ls "$T/st/cq/"x__y#7-delivery~* >/dev/null 2>&1 && ok "the one delivery comment 
 /usr/bin/grep -q "issues/7/comments" "$T/gh.log" && ko "the pass posted the comment itself" || ok "the pass posts no comment itself (the flush does)"
 /usr/bin/grep -q "o 3 Done 7" "$T/board.log" 2>/dev/null && ok "the card moves to Done" || ko "no Done move: $(cat "$T/board.log" 2>&1)"
 /usr/bin/grep -qE "pulls/[0-9]+/merge|pr merge" "$T/gh.log" && ko "a merge API call was made" || ok "no merge API call"
-# A branch whose issue is closed is old work (merged under a pull request, or dropped): it never lands again (#367).
-reset; r=$(OPEN=8 CHECKS="$GREEN" bl)
+# A branch whose issue is closed is old work (merged under a pull request, or dropped): it never lands again (#367), and the
+# pass names it once with its reason (#3174).
+reset; r=$(OPEN=8 CHECKS="$GREEN" bl); r2=$(OPEN=8 CHECKS="$GREEN" bl)
 [ "$($O rev-parse dev)" = "$($O rev-parse main)" ] && ok "a branch whose issue is closed does not land" || ko "a closed issue's branch landed: '$r'"
-! /usr/bin/grep -q "issues/7 -f state=closed" "$T/gh.log" && [ ! -e "$T/board.log" ] && ok "a closed issue's branch writes nothing" || ko "a closed issue's branch wrote"
+[ "$(printf '%s\n' "$r" | /usr/bin/grep -c '^BRANCHLAND REFUSE gui/7-x: ')" = 1 ] && case "$r" in *"BRANCHLAND REFUSE gui/7-x: "*"#7 is closed"*) ok "3174 a closed issue's branch is named once, with its reason";; *) ko "3174 no closed refuse line: '$r'";; esac || ko "3174 refuse line count is not one: '$r'"
+case "$r2" in *"BRANCHLAND REFUSE gui/7-x"*) ko "3174 the refuse line repeated on the same head: '$r2'";; *) ok "3174 the refuse line prints once per head";; esac
+ls "$T/st/cq/"x__y#7-status~* >/dev/null 2>&1 && /usr/bin/grep -q 'gui/7-x' "$T/st/cq/"x__y#7-status~* && ok "3174 the closed issue gets one status comment naming the branch" || ko "3174 no status comment for the closed orphan"
+! /usr/bin/grep -q "issues/7 -f state=closed" "$T/gh.log" && [ ! -e "$T/board.log" ] && ok "a closed issue's branch writes nothing to the issue or the board" || ko "a closed issue's branch wrote"
 # (#3174) A sibling ref landed the closed issue: the orphan branch is named once, by a refusal and one status comment; dev does not move.
-touch "$T/i7closed"   # the stub answers issue 7 as closed for this block only: the single read that proves the closed state (#3174)
 reset; LF=$T/st/state/x__y__7.json; cp "$LF" "$T/lf.bak" 2>/dev/null || rm -f "$T/lf.bak"
 SG_STATE=$T/st python3 "$T/s/issue_ledger.py" landed 'x/y#7' fix/7-other branch "$($O rev-parse dev)" >/dev/null
 r=$(OPEN=8 CHECKS="$GREEN" bl); r2=$(OPEN=8 CHECKS="$GREEN" bl)
@@ -91,7 +93,7 @@ reset; LF=$T/st/state/x__y__7.json; SG_STATE=$T/st python3 "$T/s/issue_ledger.py
 $O update-ref refs/heads/dev "$($O rev-parse gui/7-x)"; r=$(OPEN=8 CHECKS="$GREEN" bl)
 case "$r" in *"BRANCHLAND REFUSE gui/7-x"*) ko "3174 a carried tip was named: '$r'";; *) ok "3174 a tip the base carries is not named";; esac
 ls "$T/st/cq/"x__y#7-status~* >/dev/null 2>&1 && ko "3174 a carried tip left a status comment" || ok "3174 a carried tip writes no status comment"
-[ -e "$T/lf.bak" ] && mv "$T/lf.bak" "$LF" || rm -f "$LF"; rm -f "$T/i7closed"; reset
+[ -e "$T/lf.bak" ] && mv "$T/lf.bak" "$LF" || rm -f "$LF"; reset
 
 # a red check waits and says why, once per head
 reset; r=$(CHECKS="$RED" bl); r2=$(CHECKS="$RED" bl)
