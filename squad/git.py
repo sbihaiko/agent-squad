@@ -35,8 +35,9 @@ def state(cwd):
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()
 
 
-# #3182: a scratch path (`.scratch*`, at any depth) is never a child's work (prompts/_contract.md). One rule, as pathspecs.
-SCRATCH_EXCLUDES = (":(exclude,glob)**/.scratch*", ":(exclude,glob)**/.scratch*/**")
+# #3182: a scratch path is never a child's work (prompts/_contract.md): the `.scratch/` folder and `.scratch_*` files, at any
+# depth. A name that only starts with `.scratch` (`.scratchpad/`) is work and stays in.
+SCRATCH_EXCLUDES = (":(exclude,glob)**/.scratch_*", ":(exclude,glob)**/.scratch/**")
 
 
 def dirty(cwd, exclude=None, timeout=None, skip_scratch=False):

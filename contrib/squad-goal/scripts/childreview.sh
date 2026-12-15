@@ -54,7 +54,7 @@ PY
 # #1406: a child whose tree equals its base has nothing to review. review.sh would end that as BLOCKED (the diff read is
 # empty, #846), and the run would retry a review whose input never changes. Exit 6 says so: no review, no model call.
 # #3182: a scratch path is never a child's work (prompts/_contract.md), so a diff of scratch files only is no change.
-SCRATCH_SPEC=(':(exclude,glob)**/.scratch*' ':(exclude,glob)**/.scratch*/**')
+SCRATCH_SPEC=(':(exclude,glob)**/.scratch_*' ':(exclude,glob)**/.scratch/**')
 if git diff --quiet "$rb" HEAD -- . "${SCRATCH_SPEC[@]}"; then
   dirty=$(git status --porcelain | sed 's/^...//' | head -5 | tr '\n' ' ')
   scr=$(git diff --name-only "$rb" HEAD | head -5 | tr '\n' ' ')
