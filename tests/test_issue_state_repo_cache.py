@@ -59,3 +59,24 @@ def test_a_node_read_of_another_repositorys_card_never_answers_the_compare(tmp_p
     assert issue_state.State(hinted).read_one(5) == "Todo"
     assert "5" not in hinted.item_hints
 
+
+
+def test_a_stale_snapshot_never_answers_the_compare_of_a_move(tmp_path):
+    """The cache says Batching, the board says Todo, and the node read does not answer: the move writes (#3171)."""
+    (tmp_path / "board-states-acme-3-acme_a.json").write_text(json.dumps({"5": "Batching"}))
+    (tmp_path / "rest-known-acme-3-acme_a.json").write_text(json.dumps({"5": "ITEM_A5"}))
+    calls = []
+
+    def run(argv, **kw):
+        joined = " ".join(argv)
+        calls.append(joined)
+        if "PATCH" in argv: out = ""
+        elif "/items/ITEM_A5" in joined: out = '{"isArchived":false,"content":{"number":6},"fields":[]}'   # no answer for card 5
+        else: return board_run(argv, **kw)
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+    b = issue_state.BoardBinding("acme", 3, "acme/a", kind="users", state_dir=tmp_path, run=run,
+                                 env={"SG_BOARD_SNAPSHOT_S": "600"})
+    assert issue_state.State(b).read_one(5) == "Todo"
+    b.write(5, "Batching")
+    assert any("PATCH" in c and "ITEM_A5" in c for c in calls)

@@ -228,9 +228,14 @@ class State:
         the items route sometimes never carries a card it names, and an omission is a read failure, never an absence.
         "" when the card carries no Status."""
         node = getattr(self.binding, "node_state", None)   # a binding with no node read answers through its whole read
-        got = node(issue) if node else None
+        if node is None: return self.read(issue)
+        got = node(issue)
         if got is not None: return got
-        return self.read(issue)
+        # The node read did not answer: a live board read decides, never a cached snapshot (#3171).
+        live = self.read_all(fresh=True).get(str(issue), "")
+        if live: return live
+        fb = self.read_fallback(issue)
+        return fb["state"] if fb else ""
 
     def read_fallback(self, issue):
         """The card one issue carries, asked of the GraphQL projectItems read when the REST items read omits an
