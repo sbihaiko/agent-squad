@@ -320,6 +320,8 @@ rm -f "$T/caps/reviews/r.json"
 for _ in $(seq 1 25); do ! alive_sup && break; sleep 1; done
 alive_sup && ko "the loop stayed up after the review ended" || ok "the drain stops once the review is done"
 # A landing does not start under a committed stop: that is the gap between the last busy read and the stop.
+# The waiter of the review drain removes the stop mark at its exit (#3181): the case waits for that exit before it writes the mark.
+for _ in $(seq 1 30); do [ -e "$SG_STATE/auto/drain-waiter" ] || break; sleep 1; done
 rm -f "$SG_STATE/auto/off" "$SG_STATE/auto/drain"
 : > "$SG_STATE/auto/drain-stop"
 bash "$d/single.sh" wland true >/dev/null 2>&1; [ "$?" = 76 ] && ok "no landing starts under a committed stop" || ko "a landing started under a committed stop"

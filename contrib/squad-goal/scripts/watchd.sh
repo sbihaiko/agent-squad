@@ -217,8 +217,9 @@ case "${1:-status}" in
     rm -f "$SG_STATE/token-guard.since" "$SG_STATE/token-over" "$SG_STATE/token-pause"   # a start is a relight: the token guard measures afresh, never an old burn (#515)
     # A drain's pause is the drain's own (#923): a start lifts it, from the hub or the terminal, so the loop never reads on
     # while it dispatches nothing. A pause the owner set before the drain has no drain-pause mark, and stays.
+    # A stop mark and a name set left by a finished drain go here too, so the first cycle starts a landing (#3181).
     not_owner   # read again just before the pause lifts and the supervisor spawns: an owner stop made meanwhile wins
-    rm -f "$SG_STATE/auto/drain" "$SG_STATE/auto/restart"; [ -e "$SG_STATE/auto/drain-pause" ] && rm -f "$SG_STATE/auto/off" "$SG_STATE/auto/drain-pause"
+    rm -f "$SG_STATE/auto/drain" "$SG_STATE/auto/restart" "$SG_STATE/auto/drain-stop" "$SG_STATE/auto/drain-named"; [ -e "$SG_STATE/auto/drain-pause" ] && rm -f "$SG_STATE/auto/off" "$SG_STATE/auto/drain-pause"
     record_sha
     date +%s > "$SG_STATE/watchd.started"   # the hub drops an older failed start once a later start ran (#923)
     python3 -I -c 'import subprocess,sys;subprocess.Popen(["bash",sys.argv[1],"supervise"],start_new_session=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)' "$me"
@@ -395,9 +396,9 @@ case "${1:-status}" in
       drain_busy || break                  # nothing started in the gap: the stop is safe
       rm -f "$SG_STATE/auto/drain-stop"    # work took its lease before the mark: wait for it, as for any live work
     done
-    # The mark stands through the stop and is cleared after it: the stop and the last read are two instants, and a review
-    # that starts between them is exactly the work this rule refuses. A stop that kills this waiter leaves the mark to its
-    # TTL (drain_stopping, caps.sh), so a mark that never goes never blocks a landing or a review for long.
+    # The mark stands through the stop: the stop and the last read are two instants, and a review that starts between them
+    # is exactly the work this rule refuses. The start that spawns the next supervisor removes it before the spawn, and the
+    # waiter removes it at its exit (#3181). A waiter that a kill ends leaves the mark to its TTL (drain_stopping, caps.sh).
     # The restart's decision is read before the stop, because the stop itself clears both marks (#1471).
     r=; [ -e "$SG_STATE/auto/drain" ] && [ -e "$SG_STATE/auto/restart" ] && alive && r=1
     if [ -e "$SG_STATE/auto/drain" ] && alive; then
@@ -430,7 +431,7 @@ case "${1:-status}" in
     fi
     # The marks are the waiter's own while it holds the waiter file: a later drain or restart that took the file over keeps
     # its own marks, so an old waiter's exit never cancels the restart it was too late to serve.
-    if [ "$(cat "$SG_STATE/auto/drain-waiter" 2>/dev/null)" = "$$" ]; then rm -f "$SG_STATE/auto/drain-waiter" "$SG_STATE/auto/drain" "$SG_STATE/auto/restart"; fi;;
+    if [ "$(cat "$SG_STATE/auto/drain-waiter" 2>/dev/null)" = "$$" ]; then rm -f "$SG_STATE/auto/drain-waiter" "$SG_STATE/auto/drain" "$SG_STATE/auto/restart" "$SG_STATE/auto/drain-stop" "$SG_STATE/auto/drain-named"; fi;;
   status) if alive; then echo "watchd running pid=$pid"
     elif [ -e "$OS" ]; then echo "watchd not running: off (owner)"
     elif [ -e "$BD" ]; then echo "watchd not running: off until the loop-bug #$(cat "$BD") closes"
