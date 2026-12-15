@@ -182,6 +182,13 @@ b=squad/run-1/ws-nochange-mixed; k=$(printf '%s' "$b" | tr / _); rm -f "$T/st/re
 out=$(cd "$T/child" && CLAUDE_CHANGES=1 bash "$T/s/childreview.sh" run-1 7 2>&1); rc=$?
 [ "$rc" != 6 ] && [ -s "$T/st/review-$k.md" ] && ok "scratch mixed: a real file beside a scratch file is reviewed" \
   || ko "scratch mixed: rc=$rc, review record '$(ls "$T/st" | /usr/bin/grep "review-$k")': $out"
+# 12c) #3182: a name that starts with .scratch but is no scratch path (.scratchpad/) is a child's work: it is reviewed.
+b=squad/run-1/ws-nochange-scratchpad; k=$(printf '%s' "$b" | tr / _); rm -f "$T/st/review-$k".* "$T/prompt"; : > "$T/gh.log"
+(cd "$T/child" && $G fetch -q origin && $G checkout -q -b "$b" origin/wave/run-1 && mkdir -p .scratchpad && echo x > .scratchpad/foo.py \
+  && $G add -f .scratchpad/foo.py && $G -c user.email=a@b -c user.name=t commit -q -m "scratchpad 7 (Refs #7)")
+out=$(cd "$T/child" && CLAUDE_CHANGES=1 bash "$T/s/childreview.sh" run-1 7 2>&1); rc=$?
+[ "$rc" != 6 ] && [ -s "$T/st/review-$k.md" ] && ok "scratchpad: a tracked .scratchpad file is reviewed" \
+  || ko "scratchpad: rc=$rc, review record '$(ls "$T/st" | /usr/bin/grep "review-$k")': $out"
 # 13) #2310: a pushed branch whose commits the base already holds by patch has no work of its own. The review refuses it
 #     in the shape every reader of review-<key>.md already reads -- VERDICT: CHANGES with a Blocking finding, never a third
 #     verdict token -- names the reason on the issue and calls no model: a model would approve an empty branch, and the

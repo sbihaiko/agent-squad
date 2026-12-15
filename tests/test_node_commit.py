@@ -113,6 +113,23 @@ async def test_a_node_commit_never_stages_a_scratch_path(tmp_path):
     assert sorted(sh(wt, "git", "ls-files", "--others").split()) == [".scratch/log.txt", ".scratch_cc_buf.txt"]
 
 
+@pytest.mark.heavy     # a git repo and a worktree: a loaded runner pushed a call past the 2 s line (#1612)
+async def test_a_node_commit_keeps_a_file_under_a_scratchpad_name(tmp_path):
+    repo, eng = engine(tmp_path, [act("wt", "worktree_create"), worker()], ["wt", "a"], PASS)
+
+    def work_in_scratchpad(req):
+        for name, text in [(".scratchpad/foo.py", "print(1)\n")]:
+            p = Path(req.workspace) / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text)
+    eng.adapter = ScriptedAdapter({"a": {**PASS, "effect": work_in_scratchpad}})
+    v = await eng.run()
+    a = outs(tmp_path / "run", "a")[0]
+    wt = Path(a["workspace"]["path"])
+    assert v.verdict == "completed" and a["outcome"] == "pass"
+    assert sh(wt, "git", "show", "--name-only", "--format=", "HEAD").split() == [".scratchpad/foo.py"]
+
+
 async def test_a_node_with_no_declared_workspace_never_touches_the_owners_checkout(tmp_path):
     repo, eng = engine(tmp_path, [agent("a", output_key="x", tools=["Read", "Edit"])], ["a"], PASS)
     head = git.head(repo)
