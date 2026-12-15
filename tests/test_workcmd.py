@@ -16,6 +16,8 @@ from types import SimpleNamespace
 import pytest
 
 from squad import gates, git, workcmd
+from squad.record import Record
+from squad.runners import dispatch as D
 from squad.runners.dispatch import Dispatch
 from squad.sdk_adapter import SdkAdapter
 
@@ -97,6 +99,21 @@ def survey_all(tmp_path, cmds):
 
 def survey(tmp_path, cmd):
     return survey_all(tmp_path, [cmd])
+
+
+def test_a_slow_landing_command_writes_progress_while_it_runs(tmp_path, monkeypatch):
+    monkeypatch.setattr(D, "LAND_TICK_S", 0.05, raising=False)
+    e = SimpleNamespace(target=str(tmp_path), fix_run=False, artifacts={"c1": {"ac_commands": ["sleep 0.6"]}},
+                        record=Record(tmp_path / "record.jsonl"))
+    d = Dispatch(e)
+    d.landed = {"c1": {}}
+    got, _ = asyncio.run(d.ac_survey())
+    assert got == {"c1": True}
+    ticks = [x for x in e.record.events if x["event"] == "land_progress"]
+    assert len(ticks) >= 3
+    assert ticks[0]["node"] == "c1" and ticks[0]["command"] == "sleep 0.6"
+    elapsed = [x["elapsed"] for x in ticks]
+    assert elapsed == sorted(elapsed) and len(set(elapsed)) == len(elapsed)
 
 
 def test_a_landing_check_keeps_the_evidence_of_every_failing_command(tmp_path):

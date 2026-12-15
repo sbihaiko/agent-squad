@@ -146,6 +146,22 @@ async def test_the_no_review_exit_merges_the_child_as_today(tmp_path):
 
 
 @pytest.mark.anyio
+@pytest.mark.heavy
+async def test_a_slow_landing_check_after_no_review_moves_the_record(tmp_path, monkeypatch):
+    monkeypatch.setattr(D, "LAND_TICK_S", 0.1, raising=False)
+    repo = sibling_repo(tmp_path / "t")
+    eng = make(tmp_path, {"router": routed(req(task="issue #3170")), "route.router.1": writer("a.txt", cmds=("sleep 1.5",))},
+               tweak=gated(stub(tmp_path, D.REVIEW_NONE_EXIT)), target=repo)
+    assert (await eng.run()).verdict == "completed"
+    ticks = ev(tmp_path, "land_progress")
+    [land] = ev(tmp_path, "land")
+    assert len(ticks) >= 3
+    assert all(t["node"] == "route.router.1" and t["command"] == "sleep 1.5" for t in ticks)
+    assert max(t["pos"] for t in ticks) < land["pos"]
+    assert land["effect"]["review"]["verdict"] == "no_review"
+
+
+@pytest.mark.anyio
 async def test_a_graph_with_no_review_gate_lands_as_today(tmp_path):
     repo = sibling_repo(tmp_path / "t")
     eng = make(tmp_path, {"router": routed(req()), "route.router.1": writer("a.txt")}, tweak=bare, target=repo)
