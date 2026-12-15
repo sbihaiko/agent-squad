@@ -10,8 +10,8 @@
     victim, a dashboard another project started is not this pass's to count, and JANITOR_DRY=1 reports without killing.
  C  zombie run (no verdict, record.jsonl idle 20 min, no run process inside its folder -- the engine, a gate or a session, never a dashboard server -- last started call dead): write the killed verdict into its record (squad.killed), and free its dispatch markers and leases.
     It leaves active-runs.txt on the same pass, and the line says so, so the listing and the leases agree in one sample (#1854): a run no lease counts is no live work. Its line stays only while one of its waves is open, which still lands it (wave-<run>, as wtclean.sh rule A holds a finished run's line).
- T  taken-over run (no verdict, its record has not moved for SG_TAKEOVER_SECONDS, default 1800, no gate process is alive in its folder, and no open call is still inside the deadline that call recorded): end it and keep its issues claimed (ADR-0166). A run waiting its turn in the machine-wide gate queue is not stuck: that wait is no run time, so it never reaches the bound (#1191). A call writes no event until it ends, so a run inside one long call is inside that call's own deadline: the deadline ends the call, and a takeover before it would kill the call short of its cap (#1842). The pass writes the killed
-    verdict, kills every process inside the run folder and its dashboard, drops it from active-runs and writes auto/taken-<run>, which names the run and its issues.
+ T  taken-over run (no verdict, its record has not moved for SG_TAKEOVER_SECONDS, default 1800, no gate process is alive in its folder or was started by its engine wherever its cwd (#3166; a gate is gate.sh or a command the profile names), and no open call is still inside the deadline that call recorded): end it and keep its issues claimed (ADR-0166). A run waiting its turn in the machine-wide gate queue is not stuck: that wait is no run time, so it never reaches the bound (#1191). A call writes no event until it ends, so a run inside one long call is inside that call's own deadline: the deadline ends the call, and a takeover before it would kill the call short of its cap (#1842). The pass writes the killed
+    verdict, kills every process inside the run folder, its overdue engine gate and its dashboard, drops it from active-runs and writes auto/taken-<run>, which names the run and its issues.
     It never frees auto/disp-<n> or auto/bug-<n>, so no fresh child starts the same work with none of the context: a person or an agent takes it over.
     While the marker stands its issues are held, so rule Q never puts their cards back in Todo. The owner or the agent drops the marker after the hand fix.
  D  two live runs that accepted the same issue: report once (never kills).
@@ -78,7 +78,7 @@
     notice. It repeats at most once per bound, it never dispatches, and a pass that dispatches drops the file, so the next idle
     starts the clock again. A dry pass raises no alert and writes no bound.
 Every open issue of the repository carries a card, whether or not a run names it (#92): the pass reads the repository's open-issue list once through the door (gh_aggregate, the throttle) and adds the ones the board does not carry, in the dispatch column, or in Blocked when the issue carries needs-owner or needs-ratification, so an issue created while the loop runs is never left with no status."""
-import calendar, contextlib, importlib.util, io, json, os, pathlib, re, signal, subprocess, sys, tempfile, time, urllib.parse
+import calendar, contextlib, importlib.util, io, json, os, pathlib, re, shlex, signal, subprocess, sys, tempfile, time, urllib.parse
 st = pathlib.Path(os.environ["SG_STATE"]); co = pathlib.Path(os.environ["SG_CHECKOUT"]).resolve(); dry = bool(os.environ.get("JANITOR_DRY")); now = time.time()
 CQ = os.environ["SG_REPO"].replace("/", "__")   # a queued comment is named <owner>__<repo>#<n>-<tag>.md: cqflush.sh posts it to the repository it names
 acts = []
@@ -343,6 +343,9 @@ def read(f):
     # until it ends, so the last motion of a run inside one long call is that `call_start`, and the call's own deadline is the
     # bound it recorded. An invocation starts with no call open: a `run_start` or a `resume` clears what the last one left.
     open_calls = {}
+    # The engine's pid (#3166): the last call or gate the run started names the process that spawned it. Its gate runs in the
+    # target, outside the run folder, so rule T reads the gate through this pid and its tree, never through the cwd alone.
+    eng = None
     if not t.exists(): return None
     for l in t.read_text().splitlines():
         try: d = json.loads(l)
@@ -359,7 +362,7 @@ def read(f):
             if ev == "run_start": rts = str(d.get("ts") or d.get("started_at") or rts)
             # A verdict is final only after the last start or resume (ADR-0105): a resumed run is live again until its
             # next verdict, so an earlier verdict no longer reads it as finished (ADR-0167).
-            v = False; ver = None; rs = []; ec = None; vts = None; vkey = ""; open_calls = {}
+            v = False; ver = None; rs = []; ec = None; vts = None; vkey = ""; open_calls = {}; eng = None
         if ev == "verdict":   # the fold takes the last verdict event after the last start or resume (ADR-0105)
             v = True; ver = d.get("verdict"); rs = [str(x) for x in (d.get("reasons") or [])]; ec = d.get("end_class")
             vts = d.get("ts") if isinstance(d.get("ts"), (int, float)) else None; vkey = f"{vts if vts is not None else ''}:{nv}"; nv += 1
@@ -393,6 +396,8 @@ def read(f):
         if ev == "call_start":
             pidc = d.get("pid") or pidc; started_at = d.get("started_at") or started_at
             open_calls[(d.get("node"), d.get("entry"), d.get("item"))] = (d.get("started_at"), d.get("limit"))
+        if ev in ("call_start", "gate_start") and isinstance(d.get("pid"), int) and d["pid"] > 1:
+            eng = (d["pid"], d.get("started_at"))   # the engine's process, read by rule T (#3166)
         if ev == "spawn_accepted" or '"spawn_accepted"' in l:
             # The router writes the issue down without the hash ("Fix GitHub issue 11 in the repository"), and a child that
             # took several writes them as a list. A hashed-only read lost the run's own issues: rule I and free_reaped read
@@ -434,7 +439,7 @@ def read(f):
     return {"verdict": v, "name": ver or "no verdict", "pid": pidc, "started_at": started_at, "acc": acc, "idle": now - t.stat().st_mtime,
             "failed": ver == "failed", "reasons": rs, "end_class": ec, "landed": landed, "run_id": rid, "run_ts": rts, "last_ts": lts, "vts": vts, "vkey": vkey,
             "kid_issue": kid_issue, "kid_review": kid_review, "kid_nc": kid_nc, "kid_landed": kid_landed, "kid_out": outs, "kid_land_fail_reason": kid_land_fail_reason, "decided": decided, "spawn_ts": spawn_ts,
-            "open_calls": list(open_calls.values())}
+            "open_calls": list(open_calls.values()), "engine": eng}
 def same_process(pidc, started_at):
     if pidc not in procs or not isinstance(started_at, (int, float)):
         return pidc in procs
@@ -449,9 +454,26 @@ TAKEOVER_SECONDS = float(os.environ.get("SG_TAKEOVER_SECONDS", "1800") or 1800)
 # the wave, and the grace covers a pass that read the listing before that line and a launch older than that order.
 WAVE_MARKER_GRACE_SECONDS = float(os.environ.get("SG_WAVE_MARKER_GRACE_SECONDS", "300") or 300)
 GATE = re.compile(r"gate\.sh\b")   # a gate process (`gate.sh`, `fast-gate.sh`): a run inside one is doing work or waiting its turn, never stuck (#1191)
+def _gate_marks():   # the profile's gate commands (#3166): a gate need not be named gate.sh
+    out = set()
+    for var in ("SG_FAST_GATE_CMD", "SG_LOCAL_GATE_CMD", "SG_WAVE_GATES", "SG_WAVE_TIP_GATES"):
+        v = (os.environ.get(var) or "").strip()
+        if not v: continue
+        out.add(v)
+        try: toks = shlex.split(v)
+        except ValueError: toks = v.split()
+        out |= {t for t in toks if "/" in t and os.path.basename(t) not in ("bash", "sh", "zsh", "env") and not os.path.basename(t).startswith("python")}
+    return frozenset(m for m in out if len(m) >= 4)
+GATE_MARKS = _gate_marks()
+def is_gate(c): return bool(GATE.search(c or "")) or any(m in (c or "") for m in GATE_MARKS)
 # A gate process older than this is itself overdue: every bound the loop gives a gate is shorter (ADR-0163), so
-# it is no evidence that the run is working, and the takeover bound applies again (#1390).
-GATE_STUCK_SECONDS = float(os.environ.get("SG_GATE_STUCK_SECONDS", "") or TAKEOVER_SECONDS)
+# it is no evidence that the run is working, and the takeover bound applies again (#1390). The loop's bound on an
+# engine gate command is SG_AC_TIMEOUT (workcmd.run), and the slot wait comes before the process starts, so the
+# default is the longer of the two: a gate inside its own cap is not overdue (#3166).
+def _seconds(name):   # a bad value reads as 0, never stops the pass
+    try: return float(os.environ.get(name) or 0)
+    except ValueError: return 0.0
+GATE_STUCK_SECONDS = float(os.environ.get("SG_GATE_STUCK_SECONDS", "") or max(TAKEOVER_SECONDS, _seconds("SG_AC_TIMEOUT")))
 def age_of(t):   # T: seconds since a record stamp, or None when the pass cannot read it (an epoch, or an ISO UTC stamp)
     try: return now - float(t)
     except (TypeError, ValueError): pass
@@ -705,7 +727,15 @@ for r in names:
     # holding it: either way the run is working or waiting its turn, so the bound does not apply (#1191, ADR-0166).
     # A gate that has outlived every bound the loop gives a gate is itself overdue, and it exempts nothing: three dead runs
     # sat behind such a process for hours and no rule named them (#1390).
-    gate_wait = any(GATE.search(procs.get(q, (0, ""))[1]) and now - starts.get(q, now) < GATE_STUCK_SECONDS for q in hips)
+    # A gate the run's engine started runs in the target, outside the run folder (#3166): the engine's own tree is read too,
+    # wherever its cwd is. A gate is gate.sh or a command the profile names. The cwd of the target is never scanned: a
+    # non-frontier target is the shared checkout, where other runs and hand gates live (test_a_gate_the_engine_did_not_start).
+    mine = list(hips)
+    e = i.get("engine")
+    if e and e[0] in procs and e[0] not in me and same_process(e[0], e[1]):
+        mine += [q for q in tree(e[0]) if q not in hips]
+    gates = [q for q in mine if q not in killed and is_gate(procs.get(q, (0, ""))[1])]
+    gate_wait = any(now - starts.get(q, now) < GATE_STUCK_SECONDS for q in gates)
     age = progress_age(i)
     if age is None: age = run_age(i)
     # T: past the bound with no progress the run is stuck; it is ended and handed over, never requeued (ADR-0166). A run
@@ -729,6 +759,8 @@ for r in names:
             (st / "auto" / f"taken-{n}").write_text(f"run {i['run_id']}\nissues {' '.join(nums)}\n")
         held |= set(nums)
         for q in hips: kill(q, f"taken-over run {n}")
+        for q in gates:   # an overdue engine gate in the target is ended with its run (#3166); only an overdue gate reaches here
+            if q not in hips: kill(q, f"overdue gate of taken-over run {n}")
         for q, (_, c) in procs.items():
             if "dashboard_server" in c and str(f) in c: kill(q, f"dashboard of taken-over run {n}")
         continue
