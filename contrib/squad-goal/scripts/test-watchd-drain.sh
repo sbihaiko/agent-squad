@@ -325,5 +325,24 @@ rm -f "$SG_STATE/auto/off" "$SG_STATE/auto/drain"
 bash "$d/single.sh" wland true >/dev/null 2>&1; [ "$?" = 76 ] && ok "no landing starts under a committed stop" || ko "a landing started under a committed stop"
 rm -f "$SG_STATE/auto/drain-stop"
 bash "$d/single.sh" wland true >/dev/null 2>&1; [ "$?" = 0 ] && ok "a landing starts once the stop is lifted" || ko "a landing did not start after the stop was lifted"
+# (#3181) A restart that completes leaves no drain marker, and the first cycle of the new supervisor starts a landing.
+# The cycle lane here tries one landing as its first act, and writes the exit code under the pid of its supervisor.
+rm -f "$A/off" "$A/drain" "$A/drain-pause" "$A/restart" "$A/drain-stop" "$A/drain-named" "$A/drain-waiter"; : > "$SG_STATE/active-runs.txt"
+printf '#!/bin/bash\nbash "%s/single.sh" wland true >/dev/null 2>&1; echo "$?" > "$SG_STATE/first-landing.$PPID"; sleep 300\n' "$d" > "$T/watch.sh"
+mkdir -p "$SG_STATE/locks/single-wland"; sleep 300 & lp=$!; echo "$lp" > "$SG_STATE/locks/single-wland/pid"
+bash "$T/watchd.sh" start >/dev/null; sup=$(cat "$SG_STATE/watchd.pid" 2>/dev/null); sup1=$sup
+SG_DRAIN_POLL=1 bash "$T/watchd.sh" restart >/dev/null 2>&1
+for _ in $(seq 1 20); do [ -s "$A/drain-named" ] && break; sleep 0.5; done
+kill "$lp" 2>/dev/null; wait "$lp" 2>/dev/null
+n=; for _ in $(seq 1 60); do n=$(cat "$SG_STATE/watchd.pid" 2>/dev/null); [ -n "$n" ] && [ "$n" != "$sup1" ] && kill -0 "$n" 2>/dev/null && break; n=; sleep 0.5; done
+[ -n "$n" ] && ok "3181 the restart follows once the landing ended" || ko "3181 no restart after the landing ended"
+sup=${n:-$sup1}
+for _ in $(seq 1 20); do [ -s "$SG_STATE/first-landing.$n" ] && break; sleep 0.5; done
+[ "$(cat "$SG_STATE/first-landing.$n" 2>/dev/null)" = 0 ] && ok "3181 a landing starts in the first cycle after a restart" \
+  || ko "3181 the first cycle after a restart started no landing: exit $(cat "$SG_STATE/first-landing.$n" 2>/dev/null)"
+for _ in $(seq 1 20); do [ -e "$A/drain-waiter" ] || break; sleep 0.5; done
+left=; for m in drain drain-waiter restart drain-stop drain-named; do [ -e "$A/$m" ] && left="$left $m"; done
+[ -z "$left" ] && ok "3181 a completed restart leaves no drain marker" || ko "3181 a completed restart left:$left"
+bash "$T/watchd.sh" stop >/dev/null 2>&1
 [ "$fail" = 0 ] && echo "watchd drain: all ok" || echo "watchd drain: FAILED"
 exit "$fail"

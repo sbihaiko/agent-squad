@@ -138,6 +138,7 @@ alive_sup "$sup" && ok "a supervisor that survives the stop stays live" || ko "t
   || ko "a failed stop left the loop paused with no waiter"
 [ ! -e "$SG_STATE/auto/drain" ] && [ ! -e "$SG_STATE/auto/restart" ] \
   && ok "a failed stop leaves no drain or restart marker" || ko "a failed stop left a drain or restart marker"
+[ ! -e "$SG_STATE/auto/drain-stop" ] && ok "3181 a failed stop leaves no stop mark beside the live loop" || ko "3181 a failed stop left the stop mark beside a live loop"
 bash "$T/watchd.sh" stop >/dev/null
 # A plain drain is a stop the owner asked for. A restart that finds that drain running never upgrades it to a restart:
 # it refuses, names the drain, and the loop still stops (ADR-0162 decision 3).
