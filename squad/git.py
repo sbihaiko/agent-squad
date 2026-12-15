@@ -35,9 +35,16 @@ def state(cwd):
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()
 
 
-def dirty(cwd, exclude=None, timeout=None):
-    """Changed paths, tracked or untracked. `exclude` is one path under `cwd` that never counts: the run's own folder."""
-    spec = ["--", ".", f":(exclude){exclude}"] if exclude else []
+# #3182: a scratch path (`.scratch*`, at any depth) is never a child's work (prompts/_contract.md). One rule, as pathspecs.
+SCRATCH_EXCLUDES = (":(exclude,glob)**/.scratch*", ":(exclude,glob)**/.scratch*/**")
+
+
+def dirty(cwd, exclude=None, timeout=None, skip_scratch=False):
+    """Changed paths, tracked or untracked. `exclude` is one path under `cwd` that never counts: the run's own folder.
+    `skip_scratch` drops every scratch path too (#3182)."""
+    extra = [f":(exclude){exclude}"] if exclude else []
+    extra += list(SCRATCH_EXCLUDES) if skip_scratch else []
+    spec = ["--", ".", *extra] if extra else []
     return [ln for ln in run(["status", "--porcelain=v1", "-uall", *spec], cwd, timeout=timeout).stdout.splitlines() if ln.strip()]
 
 

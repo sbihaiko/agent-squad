@@ -53,10 +53,16 @@ PY
 )
 # #1406: a child whose tree equals its base has nothing to review. review.sh would end that as BLOCKED (the diff read is
 # empty, #846), and the run would retry a review whose input never changes. Exit 6 says so: no review, no model call.
-if git diff --quiet "$rb" HEAD; then
+# #3182: a scratch path is never a child's work (prompts/_contract.md), so a diff of scratch files only is no change.
+SCRATCH_SPEC=(':(exclude,glob)**/.scratch*' ':(exclude,glob)**/.scratch*/**')
+if git diff --quiet "$rb" HEAD -- . "${SCRATCH_SPEC[@]}"; then
   dirty=$(git status --porcelain | sed 's/^...//' | head -5 | tr '\n' ' ')
+  scr=$(git diff --name-only "$rb" HEAD | head -5 | tr '\n' ' ')
+  if [ -n "$scr" ]; then
+    case "$reason" in "") reason="the child committed scratch files only: $scr";; *) reason="$reason; scratch files only: $scr";; esac
+  fi
   printf '%s\n' "${reason:-the child made no change}" > "$SG_STATE/reason-$key.tmp" && mv "$SG_STATE/reason-$key.tmp" "$SG_STATE/reason-$key"
-  echo "CHILDREVIEW $br ${sha:0:9}: no change past ${rb:0:9}, nothing to review (#$iss)${dirty:+; uncommitted files, never landed: $dirty}" >&2
+  echo "CHILDREVIEW $br ${sha:0:9}: no change past ${rb:0:9}, nothing to review (#$iss)${dirty:+; uncommitted files, never landed: $dirty}${scr:+; scratch files only, never work: $scr}" >&2
   exit 6
 fi
 out=$(SG_REVIEW_BASE=$w bash "$(dirname "$0")/review.sh" --worktree "$rb" "$iss"); rc=$?
