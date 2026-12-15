@@ -19,7 +19,7 @@ cat > "$T/s/wb.sh" <<'J'
 #!/bin/bash
 . "$(dirname "$0")/env.sh"; . "$(dirname "$0")/workbranches.sh"
 sg_work_branches "$SG_LAND_REMOTE"; rc=$?
-printf 'rc=%s\n' "$rc"; printf 'err=%s\n' "$wb_err"; printf 'list=%s\n' "$(printf '%s' "$wb_list" | tr '\n' '|')"
+printf 'rc=%s\n' "$rc"; printf 'err=%s\n' "$wb_err"; printf 'closed=%s\n' "$(printf '%s' "$wb_closed" | tr '\n' '|')"; printf 'list=%s\n' "$(printf '%s' "$wb_list" | tr '\n' '|')"
 J
 # The stub: the open-issue list as the aggregate query answers it; every argv logged.
 cat > "$T/bin/gh" <<J
@@ -52,7 +52,9 @@ case "$r" in *"list=$tip gui/7-x 7|"*) ok "a work branch with an open issue is l
 [ "$(calls)" = 1 ] && ok "the open-issue list is read once for the work branches" || ko "one work branch made $(calls) reads"
 # 4) a work branch whose issue is closed is not listed, and the read that proves it still happens
 push gui/8-y; : > "$T/gh.log"; r=$(OPEN=7 wb)
-case "$r" in *"gui/8-y"*) ko "a branch whose issue is closed was listed";; *) ok "a branch whose issue is closed is not listed";; esac
+lst=$(printf '%s\n' "$r" | sed -n 's/^list=//p'); cl=$(printf '%s\n' "$r" | sed -n 's/^closed=//p')
+case "$lst" in *"gui/8-y"*) ko "a branch whose issue is closed was listed";; *) ok "a branch whose issue is closed is not listed";; esac
+case "$cl" in *"$($G -C "$T/origin.git" rev-parse gui/8-y) gui/8-y 8|"*) ok "a closed work branch is kept as sha, branch and issue (#3174)";; *) ko "closed work branch not kept: '$cl'";; esac
 [ "$(calls)" = 1 ] && ok "the closed issue is proved by one read" || ko "closed issue: $(calls) reads"
 # 5) an unreadable remote fails before any GitHub read
 : > "$T/gh.log"; r=$(SG_LAND_REMOTE=$T/none.git wb)
