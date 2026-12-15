@@ -28,14 +28,17 @@ stopall() {
 trap 'stopall; kill "$(cat "$st/live.pid" 2>/dev/null)" 2>/dev/null; rm -rf "$T"' EXIT
 cp "$d/watchd.sh" "$S/watchd.sh"
 printf 'gh_aggregate() { return 1; }\n' > "$S/ghcall.sh"   # offline: the start's loop-bug read has no answer
+# #3175: the profile reads its bugfix switch from disk at every read, as the real profile does; the fast interval is a plain default.
+printf 'no\n' > "$T/profile-bugfix"
 cat > "$S/env.sh" <<EOF
 SG_STATE=$st; SG_PROFILE=
+: "\${SG_AUTO_BUGFIX:=\$(cat '$T/profile-bugfix')}"; : "\${SG_FAST_INTERVAL:=120}"
 if [ -z "\${SG_SQUAD:-}" ]; then SG_SQUAD=\$(python3 -I -c "import json,os;print(json.load(open(os.path.expanduser('~/.claude/plugins/installed_plugins.json')))['plugins']['agent-squad@agent-squad'][0]['installPath'])"); fi
-export SG_STATE SG_PROFILE SG_SQUAD
+export SG_STATE SG_PROFILE SG_SQUAD SG_AUTO_BUGFIX SG_FAST_INTERVAL
 $reader
 EOF
-printf '#!/bin/bash\necho $$ > "$SG_STATE/watch.pid"\ntrap "exit 0" TERM\necho "watch $SG_SQUAD" >> "$SG_STATE/lanes.log"\n[ -e "$SG_STATE/live.pid" ] || { sleep 600 & echo $! > "$SG_STATE/live.pid"; }\nwhile :; do sleep 1; done\n' > "$S/watch.sh"
-printf '#!/bin/bash\necho $$ > "$SG_STATE/fastloop.pid"\necho "fast $SG_SQUAD" >> "$SG_STATE/lanes.log"\nsleep 600 & echo $! > "$SG_STATE/fastloop-sleep.pid"\nwait\n' > "$S/fastloop.sh"
+printf '#!/bin/bash\necho $$ > "$SG_STATE/watch.pid"\ntrap "exit 0" TERM\necho "watch $SG_SQUAD" >> "$SG_STATE/lanes.log"\necho "bugfix $SG_AUTO_BUGFIX" >> "$SG_STATE/lanes.log"\necho "interval $SG_FAST_INTERVAL" >> "$SG_STATE/lanes.log"\n[ -e "$SG_STATE/live.pid" ] || { sleep 600 & echo $! > "$SG_STATE/live.pid"; }\nwhile :; do sleep 1; done\n' > "$S/watch.sh"
+printf '#!/bin/bash\necho $$ > "$SG_STATE/fastloop.pid"\necho "fast $SG_SQUAD" >> "$SG_STATE/lanes.log"\necho "interval $SG_FAST_INTERVAL" >> "$SG_STATE/lanes.log"\nsleep 600 & echo $! > "$SG_STATE/fastloop-sleep.pid"\nwait\n' > "$S/fastloop.sh"
 printf '#!/bin/bash\necho $$ > "$SG_STATE/cqflush.pid"\necho "cq $SG_SQUAD" >> "$SG_STATE/lanes.log"\nsleep 600 & echo $! > "$SG_STATE/cqflush-sleep.pid"\nwait\n' > "$S/cqflush.sh"
 chmod +x "$S"/*.sh
 count() { n=$(/usr/bin/grep -c -F -- "$1" "$2" 2>/dev/null); echo "${n:-0}"; }
@@ -47,16 +50,21 @@ waitfor() { for _ in $(seq 1 20); do eval "$1" && return 0; sleep 0.5; done; ret
 bash "$S/watchd.sh" reload >"$T/r0" 2>&1; rc=$?
 { [ "$rc" = 0 ] && /usr/bin/grep -q "not running" "$T/r0"; } && ok "a reload on a stopped watchd says it is not running and exits 0" || ko "a reload on a stopped watchd: rc=$rc $(cat "$T/r0")"
 
-out=$(bash "$S/watchd.sh" start 2>&1); rc=$?
+# #3175: the owner exports an interval at the start; the profile holds the bugfix switch at no.
+out=$(SG_FAST_INTERVAL=7 bash "$S/watchd.sh" start 2>&1); rc=$?
 [ "$rc" = 0 ] || ko "watchd did not start: $out"
 waitfor '[ "$(lanes "watch $old")" -ge 1 ]' && ok "the watch lane starts with the old install" || ko "the watch lane never started: $(cat "$st/lanes.log" 2>/dev/null)"
+waitfor '[ "$(lanes "bugfix no")" -ge 1 ]' && ok "the first watch lane reads the profile: bugfix no" || ko "the first watch lane: $(cat "$st/lanes.log" 2>/dev/null)"
 sup=$(cat "$st/watchd.pid" 2>/dev/null)
+printf 'yes\n' > "$T/profile-bugfix"
 registry "$new"
 bash "$S/watchd.sh" reload >"$T/r1" 2>&1; rc=$?
 [ "$rc" = 0 ] && /usr/bin/grep -q "reload sent" "$T/r1" && ok "a reload on a running watchd exits 0" || ko "a reload on a running watchd: rc=$rc $(cat "$T/r1")"
 waitfor '[ "$(lanes "watch $new")" -ge 1 ]' && ok "the watch lane runs with the install the registry names now" || ko "the watch lane kept the old install: $(cat "$st/lanes.log" 2>/dev/null)"
 waitfor '[ "$(lanes "fast $new")" -ge 1 ]' && ok "the fast lane runs with the new install" || ko "the fast lane kept the old install"
 waitfor '[ "$(lanes "cq $new")" -ge 1 ]' && ok "the comment lane runs with the new install" || ko "the comment lane kept the old install"
+waitfor '[ "$(lanes "bugfix yes")" -ge 1 ]' && ok "a reload reads the profile values on disk again: bugfix yes" || ko "a reload kept the old profile value: $(cat "$st/lanes.log" 2>/dev/null)"
+waitfor '[ "$(lanes "interval 7")" -ge 2 ]' && ok "the owner-exported interval survives the reload" || ko "the owner-exported interval 7 did not survive: $(cat "$st/lanes.log" 2>/dev/null)"
 [ "$(cat "$st/watchd.pid" 2>/dev/null)" = "$sup" ] && ok "the supervisor keeps its pid across the reload" || ko "the reload replaced the supervisor"
 
 n=$(count "WATCHD RELOAD " "$st/watch.log")

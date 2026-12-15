@@ -1421,6 +1421,8 @@ pl_fresh() {   # the counter and the log of one pass
   rm -f "$T/caps/runs/p-full.json"
 }
 pl_run() { PATH="$PL/bin:$PATH" SG_SQUAD="$SG_SQUAD" BOARD="$PL/s/board.sh" bash "$PL/s/autobug.sh" 2>&1; }
+# pl_run_env VAR=value...: the same pass, with extra variables in its environment (#3175)
+pl_run_env() { PATH="$PL/bin:$PATH" SG_SQUAD="$SG_SQUAD" BOARD="$PL/s/board.sh" env "$@" bash "$PL/s/autobug.sh" 2>&1; }
 # 34a: two open bugs, the run cap full: nothing is dispatched, and the pass says so with its first reason
 pl_fresh; printf '{"pid":%s,"holder":"passline-slot"}\n' "$$" > "$T/caps/runs/p-full.json"
 r=$(pl_run); rc=$?
@@ -1443,13 +1445,30 @@ pl_fresh; printf '[]\n' > "$PL/issues.json"
 r=$(pl_run)
 $G -qxF 'AUTOBUG pass 1: none (no startable bug)' "$PL/st/cycle.log" && ok "34c an idle pass says no startable bug" \
   || ko "34c cycle.log: '$(cat "$PL/st/cycle.log")'"
-# 34d: the loop switch off: the pass says loop off, and says it once
+# 34d: the loop switch off: the pass says loop off and names the cause, and says it once (#3175)
 pl_fresh; : > "$PL/st/auto/off"
 r=$(pl_run)
-$G -qxF 'AUTOBUG pass 1: none (loop off)' "$PL/st/cycle.log" && ok "34d a pass with the loop off says loop off" \
+$G -qxF 'AUTOBUG pass 1: none (loop off: auto/off)' "$PL/st/cycle.log" && ok "34d a pass with the loop off names auto/off" \
   || ko "34d cycle.log: '$(cat "$PL/st/cycle.log")'"
 [ "$($G -c '^AUTOBUG pass ' "$PL/st/cycle.log")" = 1 ] && ok "34d the loop-off line is written once" \
   || ko "34d the line repeats: '$(cat "$PL/st/cycle.log")'"
+rm -f "$PL/st/auto/off"
+# 34j (#3175): the bugfix switch off in the environment names its own cause, not auto/off
+pl_fresh; r=$(pl_run_env SG_AUTO_BUGFIX=no)
+$G -qxF 'AUTOBUG pass 1: none (loop off: SG_AUTO_BUGFIX=no)' "$PL/st/cycle.log" && ok "34j a pass with SG_AUTO_BUGFIX=no names that switch" \
+  || ko "34j cycle.log: '$(cat "$PL/st/cycle.log")' run: '$r'"
+[ "$($G -c '^AUTOBUG pass ' "$PL/st/cycle.log")" = 1 ] && ok "34j the loop-off line is written once" \
+  || ko "34j the line repeats: '$(cat "$PL/st/cycle.log")'"
+# 34k (#3175): the token guard pause names token-pause
+pl_fresh; : > "$PL/st/token-pause"
+r=$(pl_run)
+$G -qxF 'AUTOBUG pass 1: none (loop off: token-pause)' "$PL/st/cycle.log" && ok "34k a pass under the token pause names token-pause" \
+  || ko "34k cycle.log: '$(cat "$PL/st/cycle.log")'"
+rm -f "$PL/st/token-pause"
+# 34l (#3175): two causes hold at once, and the line names both in its fixed order
+pl_fresh; : > "$PL/st/auto/off"; r=$(pl_run_env SG_AUTO_BUGFIX=no)
+$G -qxF 'AUTOBUG pass 1: none (loop off: SG_AUTO_BUGFIX=no, auto/off)' "$PL/st/cycle.log" && ok "34l a pass with two off causes names both" \
+  || ko "34l cycle.log: '$(cat "$PL/st/cycle.log")'"
 rm -f "$PL/st/auto/off"
 # 34e-34f (#2589) a pending card write never clears on its own once its issue closes, or once the write outlives its bound:
 # the next pass drops it before ab_resume reads the pending set, so the row neither names the idle reason nor rewrites a
