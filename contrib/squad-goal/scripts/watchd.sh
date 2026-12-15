@@ -2,12 +2,18 @@
 # usage: watchd.sh start [--not-owner|--if-bug-drain]|stop [--force]|cycle-stop|drain|bugdrain <n>|loopbug <issues.json>|restart|reload|status   (`stop` drains the live runs first, #1662; run `start` from the target checkout; `reload` takes a new plugin install without a stop, #873; `restart` drains the live runs first, #1471)
 # Keeps watch.sh (the 90 s cycle), fastloop.sh (childcc every SG_FAST_INTERVAL s) and cqflush.sh (the comment queue) alive without a Monitor task: a supervisor in its own session restarts them if they die.
 # Events go to $SG_STATE/watch.log (read them with watchtail.sh); pid in $SG_STATE/watchd.pid.
+# (#3175) The names the launcher exported before env.sh ran. A reload keeps only these and the loop's identity, and reads every other value from the profile again. A process the supervisor started inherits the snapshot, so a relight from inside the loop keeps the first launcher's set.
+[ -n "${SG_WATCHD_ENV0+x}" ] || { SG_WATCHD_ENV0=" ${!SG_@} ${!GIT_HTTP_LOW_SPEED_@} "; export SG_WATCHD_ENV0; }
 . "$(dirname "$0")/env.sh"; . "$(dirname "$0")/caps.sh" 2>/dev/null || : "${SG_PS:=ps}"; P="$SG_STATE/watchd.pid"; L="$SG_STATE/watch.log"; me="$(cd "$(dirname "$0")" && pwd)/watchd.sh"
 . "$(dirname "$0")/ghcall.sh"   # the one seam the start's loop-bug read goes through (ADR-0146)
 # The slot is the one fact a supervisor holds (#932): watchd.pid is what a reader looks at, and watchd.lock/pid is what a
 # second `run` is refused by. alive() reads the slot, so a pid file a dying duplicate removed no longer reads as "not running".
 # A live supervisor is a `watchd.sh run` of any copy of the skill: the repository's scripts and the live ones are two paths
 # to one loop, and a proof that matched one absolute path read the other copy's holder as stale and ran a second loop (#1312).
+# wd_env_reset: unset every SG_* and GIT_HTTP_LOW_SPEED_* value the launcher did not export, except the loop's identity, so the next env.sh read takes the profile on disk (#3175). SG_SQUAD is always read again (#873).
+wd_env_reset() { local v; for v in ${!SG_@} ${!GIT_HTTP_LOW_SPEED_@}; do
+  case "$SG_WATCHD_ENV0 SG_WATCHD_ENV0 SG_PROFILE SG_STATE SG_SHARED SG_BOARD_CACHE SG_CHECKOUT SG_CHECKOUT_LOCKS SG_PROFILES_DIR " in *" $v "*) continue;; esac
+  unset "$v" 2>/dev/null; done; unset SG_SQUAD; }
 is_watchd() { $SG_PS -p "$1" -ww -o command= 2>/dev/null | grep -qE '(^|[ /])watchd\.sh run$'; }
 alive() { pid=$(cat "$SG_STATE/watchd.lock/pid" 2>/dev/null); [ -n "$pid" ] || { [ -s "$P" ] && pid=$(cat "$P"); }; [ -n "$pid" ] && is_watchd "$pid"; }
 # orphans: the lanes of this profile's state directory that pid 1 holds, so their supervisor is gone, one "<pid> <lane>" a line (#959).
@@ -319,7 +325,7 @@ case "${1:-status}" in
       # again from the registry, and the lanes start under that install. The supervisor and the live runs keep their pids.
       [ -n "$reload" ] && { for p in $fast $cq; do kill -TERM "$p" 2>/dev/null; done
         for p in $fast $cq; do while kill -0 "$p" 2>/dev/null; do wait "$p"; done; done
-        fast=; cq=; old=$SG_SQUAD; unset SG_SQUAD; . "$(dirname "$0")/env.sh"; reload=; record_sha
+        fast=; cq=; old=$SG_SQUAD; wd_env_reset; . "$(dirname "$0")/env.sh"; . "$(dirname "$0")/caps.sh" 2>/dev/null || : "${SG_PS:=ps}"; . "$(dirname "$0")/ghcall.sh"; reload=; record_sha
         printf 'WATCHD RELOAD %s -> %s\n' "$old" "$SG_SQUAD" >> "$L"; }
       # the fast lane (childcc every SG_FAST_INTERVAL s) lives beside watch.sh, so a slow cycle step never delays a dispatch
       { [ -n "$fast" ] && kill -0 "$fast" 2>/dev/null; } || lane_start fast
