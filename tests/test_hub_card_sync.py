@@ -396,3 +396,62 @@ def test_a_sub_issue_row_a_press_wrote_is_not_promotable(hub, monkeypatch):
     hub.sync_card(5)
     item = next(i for i in hub.board_cache["items"] if i["n"] == 6)
     assert hub.promotable(item) is False, "a sub-issue a press wrote is held by its spec, never promotable alone"
+
+
+# --- #3168: a press keeps the parent facts the reads prove -----------------------------------------------------------
+
+def test_a_spec_press_links_a_child_whose_read_failed_to_its_spec(hub, monkeypatch):
+    # #3168: the relation names 13 under spec 29, so the cached row keeps that parent when its own read fails.
+    _tree(hub, monkeypatch, {29: [12, 13]})
+    one = hub.read_one_card
+
+    def flaky(num):
+        if num == 13: raise RuntimeError("refused")   # #3168: the one card whose read failed
+        return one(num)
+
+    monkeypatch.setattr(hub, "read_one_card", flaky)
+    out = hub.sync_card(29)
+    row = next(i for i in hub.board_cache["items"] if i["n"] == 13)
+    assert row.get("pa") == 29 and "pau" not in row, "a failed child read dropped the spec its relation proves"   # #3168
+    assert 13 not in [r["n"] for r in out["rows"]], "a row that was not re-read is not answered as refreshed"   # #3168
+    assert "1 sub-issue read" in out["note"], "the press does not name the sub-issue read that failed"   # #3168
+
+
+def test_a_ticket_press_takes_the_spec_its_own_read_names(hub, monkeypatch):
+    # #3168: the ticket's own read names spec 83, so the press links 13 to 83 without a parent read of the cache.
+    _cache(hub, monkeypatch, [card(83, l=["spec"]), card(13)])
+    answer = {"number": 13, "title": "t", "state": "open", "created_at": "2026-11-01T00:00:00Z", "labels": [],
+              "blocked_by_read": False, "parent": 83}
+    monkeypatch.setattr(hub.ghread, "read", lambda route, transport=None: hub.ghread.Read(kind=hub.ghread.ANSWER, answer=answer))
+
+    class Seam:
+        def read_one(self, n): return "Todo"
+        def holder_one(self, n): return None
+
+    monkeypatch.setattr(hub, "board_seam", lambda: Seam())
+    hub.sync_card(13)
+    row = next(i for i in hub.board_cache["items"] if i["n"] == 13)
+    assert row.get("pa") == 83 and "pau" not in row, "the ticket's own read names its spec, and the row does not say so"   # #3168
+    assert all("_rp" not in i for i in hub.board_cache["items"]), "the private read key reached the cache"   # #3168
+
+
+@pytest.mark.parametrize("parent_row, expect_pa, expect_pau", [
+    ([card(83, l=["bug"])], None, None),   # #3168: a parent that is no spec is known, so it is neither pa nor pau
+    ([], None, True),                      # #3168: a parent the cache does not hold stays pau
+])
+def test_a_ticket_press_names_a_parent_the_cache_does_not_mark_as_a_spec(hub, monkeypatch, parent_row, expect_pa, expect_pau):
+    # #3168: the read names parent 83, and the cache decides by the parent's own labels.
+    _cache(hub, monkeypatch, parent_row + [card(13)])
+    answer = {"number": 13, "title": "t", "state": "open", "created_at": "2026-11-01T00:00:00Z", "labels": [],
+              "blocked_by_read": False, "parent": 83}
+    monkeypatch.setattr(hub.ghread, "read", lambda route, transport=None: hub.ghread.Read(kind=hub.ghread.ANSWER, answer=answer))
+
+    class Seam:
+        def read_one(self, n): return "Todo"
+        def holder_one(self, n): return None
+
+    monkeypatch.setattr(hub, "board_seam", lambda: Seam())
+    hub.sync_card(13)
+    row = next(i for i in hub.board_cache["items"] if i["n"] == 13)
+    assert row.get("pa") == expect_pa, "a non-spec parent left a pa on the ticket"   # #3168
+    assert row.get("pau") == expect_pau, "the ticket's parent state is wrong for this cache"   # #3168

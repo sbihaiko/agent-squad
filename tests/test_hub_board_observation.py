@@ -191,3 +191,40 @@ def test_the_page_draws_the_age_of_each_part(hub):
     mod, _ = hub
     assert '["status","structure","prs"].map(k=>{const p=(b.parts||{})[k];return k+" "' in mod.PAGE, \
         "the page draws no age for each part of the board"
+
+
+# --- #3168: an incomplete relations read is named, and the floor reads the hub's own state ----------------------
+
+def test_an_incomplete_parent_read_names_its_gap_on_the_structure_part(hub, monkeypatch):
+    # #3168: an incomplete relations read leaves the ticket pau, and the structure part names that gap.
+    mod, _ = hub
+    install(mod, [card(11)], completed=100)
+    fetch_rows(mod, monkeypatch, [card(11, "Todo")])
+    monkeypatch.setattr(mod, "open_relations", lambda until=None: ([], False))
+    mod.board_pass(repos=[])
+    structure = mod.board_cache["parts"]["structure"]
+    assert "relations" in (structure["err"] or ""), "the structure part does not name the incomplete relations read"   # #3168
+    assert structure["t"] > 0, "the structure part did not advance its instant on a read that answered"   # #3168
+    row = next(i for i in mod.board_cache["items"] if i["n"] == 11)
+    assert row.get("pau") is True, "a card the relations read never reached is not pau"   # #3168
+    served = [x for g in mod.board()["groups"] for x in g["items"] if x["n"] == 11]
+    assert served and served[0].get("pau") is True, "the page does not receive the pau mark for the card"   # #3168
+
+
+def test_a_complete_parent_read_names_no_gap_on_the_structure_part(hub, monkeypatch):
+    # #3168: the control case, a complete relations read carries no error on the structure part.
+    mod, _ = hub
+    install(mod, [card(11)], completed=100)
+    fetch_rows(mod, monkeypatch, [card(11, "Todo")])
+    monkeypatch.setattr(mod, "open_relations", lambda until=None: ([], True))
+    mod.board_pass(repos=[])
+    assert mod.board_cache["parts"]["structure"]["err"] is None, "a complete relations read names a gap"   # #3168
+
+
+def test_the_floor_reads_the_hubs_own_state(hub, monkeypatch, tmp_path):
+    # #3168: the floor reads the hub's STATE, not the mux process's SG_STATE.
+    mod, _ = hub
+    monkeypatch.setenv("SG_STATE", str(tmp_path / "other"))
+    (mod.STATE / "gh-ratelimit.json").write_text(json.dumps(
+        {"graphql": {"remaining": 100, "limit": 5000, "reset": time.time() + 3600}}))
+    assert mod._under_floor("board pass") is True, "the pass ignores a graphql pool under the floor in the hub's state"   # #3168
