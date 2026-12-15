@@ -41,11 +41,16 @@ STATUS_ROWS = "5\tTodo\thttps://api.github.com/repos/acme/a\n5\tBatching\thttps:
 def board_run(argv, **kw):
     """Answers the four calls a Status read sends, by what each one asks for (#3171)."""
     joined = " ".join(argv)
-    if "/items/ITEM_B5" in joined: out = ONE_ITEM_B5
-    elif "/fields?per_page=100" in joined: out = STATUS_FIELDS
-    elif "items?per_page=100&fields[]=" in joined: out = STATUS_ROWS
-    elif "items?per_page=100" in joined: out = "\n".join(json.dumps(r) for r in ROWS)
-    else: out = "[]"
+    if "/items/ITEM_B5" in joined:
+        out = ONE_ITEM_B5
+    elif "/fields?per_page=100" in joined:
+        out = STATUS_FIELDS
+    elif "items?per_page=100&fields[]=" in joined:
+        out = STATUS_ROWS
+    elif "items?per_page=100" in joined:
+        out = "\n".join(json.dumps(r) for r in ROWS)
+    else:
+        out = "[]"
     return subprocess.CompletedProcess(argv, 0, out, "")
 
 
@@ -70,9 +75,13 @@ def test_a_stale_snapshot_never_answers_the_compare_of_a_move(tmp_path):
     def run(argv, **kw):
         joined = " ".join(argv)
         calls.append(joined)
-        if "PATCH" in argv: out = ""
-        elif "/items/ITEM_A5" in joined: out = '{"isArchived":false,"content":{"number":6},"fields":[]}'   # no answer for card 5
-        else: return board_run(argv, **kw)
+        if "PATCH" in argv:
+            out = ""
+        elif "/items/ITEM_A5" in joined:
+            # No answer for card 5.
+            out = '{"isArchived":false,"content":{"number":6},"fields":[]}'
+        else:
+            return board_run(argv, **kw)
         return subprocess.CompletedProcess(argv, 0, out, "")
 
     b = issue_state.BoardBinding("acme", 3, "acme/a", kind="users", state_dir=tmp_path, run=run,
