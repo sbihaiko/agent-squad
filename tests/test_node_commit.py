@@ -73,6 +73,46 @@ async def test_a_failing_node_leaves_its_tree_as_it_is(tmp_path):
     assert events(tmp_path / "run", "workspace_commit") == []
 
 
+# #3182: a scratch path (`.scratch*`) is never a child's work (prompts/_contract.md). The engine stages no scratch file, so a
+# node that writes only scratch files commits nothing, and a node's commit never sweeps a scratch file in beside its work.
+
+@pytest.mark.heavy     # a git repo and a worktree: a loaded runner pushed a call past the 2 s line (#1612)
+async def test_a_passing_node_that_writes_only_a_scratch_file_commits_nothing(tmp_path):
+    repo, eng = engine(tmp_path, [act("wt", "worktree_create"), worker()], ["wt", "a"], PASS)
+
+    def scratch_only(req):
+        for name, text in [(".scratch_cc_buf.txt", "buf\n"), (".scratch/log.txt", "log\n")]:
+            p = Path(req.workspace) / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text)
+    eng.adapter = ScriptedAdapter({"a": {**PASS, "effect": scratch_only}})
+    v = await eng.run()
+    a = outs(tmp_path / "run", "a")[0]
+    wt = Path(a["workspace"]["path"])
+    assert v.verdict == "completed" and a["outcome"] == "pass"
+    assert not [e for e in events(tmp_path / "run", "workspace_commit") if e["status"] == "committed"]
+    assert git.head(wt) == a["workspace"]["head"]
+
+
+@pytest.mark.heavy     # a git repo and a worktree: a loaded runner pushed a call past the 2 s line (#1612)
+async def test_a_node_commit_never_stages_a_scratch_path(tmp_path):
+    repo, eng = engine(tmp_path, [act("wt", "worktree_create"), worker()], ["wt", "a"], PASS)
+
+    def work_and_scratch(req):
+        for name, text in [("new.txt", "hi\n"), (".scratch_cc_buf.txt", "buf\n"), (".scratch/log.txt", "log\n")]:
+            p = Path(req.workspace) / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text)
+    eng.adapter = ScriptedAdapter({"a": {**PASS, "effect": work_and_scratch}})
+    v = await eng.run()
+    a = outs(tmp_path / "run", "a")[0]
+    wt = Path(a["workspace"]["path"])
+    assert v.verdict == "completed" and a["outcome"] == "pass"
+    assert sh(wt, "git", "show", "--name-only", "--format=", "HEAD").split() == ["new.txt"]
+    assert (wt / ".scratch_cc_buf.txt").exists() and (wt / ".scratch" / "log.txt").exists()
+    assert sorted(sh(wt, "git", "ls-files", "--others").split()) == [".scratch/log.txt", ".scratch_cc_buf.txt"]
+
+
 async def test_a_node_with_no_declared_workspace_never_touches_the_owners_checkout(tmp_path):
     repo, eng = engine(tmp_path, [agent("a", output_key="x", tools=["Read", "Edit"])], ["a"], PASS)
     head = git.head(repo)
