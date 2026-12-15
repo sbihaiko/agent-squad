@@ -145,6 +145,55 @@ def _row(ans, kind):
     return rows[0]
 
 
+_DOING_3165 = [{"n": 3165, "t": "Live run", "s": "open", "st": "Doing", "l": []}]
+
+
+def test_a_failed_live_runs_read_is_one_red_row_and_never_a_hand_row(hub, monkeypatch):
+    """#3165: a failed live runs read is one red row that names its cause, never a hand row."""
+    monkeypatch.setattr(hub, "loop_live", lambda **kw: {"runs": [], "gates": [], "unknown": "ModuleNotFoundError: /x holds no squad package"})
+    ans = _answer(hub, _DOING_3165)
+    r = _row(ans, "unknown")
+    assert r["id"] == "runs-unknown" and r["red"] is True and r["text"] == "live runs unreadable", r
+    assert "holds no squad package" in r["title"], r
+    assert not any(x["kind"] == "hand" for x in ans["lines"]), ans["lines"]
+
+
+def test_a_liveness_load_failure_is_never_read_as_an_empty_process_table(hub, monkeypatch):
+    """#3165: a failed load of the liveness reader is named in one unknown row, never read as no live run."""
+    def boom():
+        raise ModuleNotFoundError("/x holds no squad package")
+    monkeypatch.setattr(hub, "liveness", boom)
+    ans = _answer(hub, _DOING_3165)
+    r = _row(ans, "unknown")
+    assert "holds no squad package" in r["title"], r
+    assert not any(x["kind"] == "hand" for x in ans["lines"]), ans["lines"]
+
+
+def test_an_active_run_that_writes_its_record_but_reads_not_live_is_unproven(hub, monkeypatch, tmp_path):
+    """#3165: a fresh record with no verdict, that the live read does not name, is an unproven run, not a hand card."""
+    monkeypatch.setattr(hub, "loop_live", lambda **kw: {"runs": [], "gates": []})
+    now = time.time()
+    folder = tmp_path / "run-20261211-010202-5f5ce5"
+    folder.mkdir()
+    rec = folder / "record.jsonl"
+    rec.write_text(json.dumps({"ts": now, "event": "run_start"}) + "\n"
+                   + json.dumps({"ts": now, "event": "call_start", "pid": 4242, "node": "n", "entry": 1, "item": None,
+                                 "session": "s", "limit": None, "started_at": now}) + "\n")
+    listed = Path(hub.STATE) / "active-runs.txt"
+    listed.write_text(f"{folder}\n")
+    try:
+        ans = _answer(hub, _DOING_3165)
+        u = _row(ans, "unknown")
+        assert u["id"] == "unknown-run-20261211-010202-5f5ce5" and u["red"] is True, u
+        assert not any(x["kind"] == "hand" for x in ans["lines"]), ans["lines"]
+        os.utime(rec, (now - 600, now - 600))   # a record that stopped moving is no fresh proof
+        ans = _answer(hub, _DOING_3165)
+        assert not any(x["kind"] == "unknown" for x in ans["lines"]), ans["lines"]
+        assert any(x["kind"] == "hand" and x["id"] == "hand-3165" for x in ans["lines"]), ans["lines"]
+    finally:
+        listed.unlink(missing_ok=True)
+
+
 def test_a_stopped_loop_reads_loop_off_never_no_live_work(hub):
     lines = _lines(hub)
     assert "loop off" in lines
@@ -270,6 +319,7 @@ def test_a_held_card_whose_row_carries_its_item_id_is_named_once(hub):
 def test_a_doing_card_a_live_run_names_is_not_listed_twice(hub, monkeypatch, tmp_path):
     run = tmp_path / "run-20261113-000000-abcdef"
     run.mkdir()
+    (run / "record.jsonl").write_text("")   # a live run has its record; a run with none is unproven (#3165)
     monkeypatch.setattr(hub, "loop_live", lambda **kw: {"runs": [str(run)], "gates": []})
     monkeypatch.setattr(hub, "run_row", lambda folder, port, procs: ({"id": run.name, "issues": [1696], "stage": "router", "age": 60}, None))
     lines = _lines(hub, [{"n": 1696, "t": "Debt", "s": "open", "st": "Doing", "l": []}])

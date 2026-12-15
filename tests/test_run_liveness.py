@@ -285,6 +285,20 @@ def test_the_hub_live_answer_reads_an_empty_table_once(hub, tmp_path, monkeypatc
     assert reads == ["run_table"], f"one Live answer read the table as {reads}"
 
 
+def test_the_hub_says_an_empty_process_table_is_unknown(hub, tmp_path, monkeypatch):
+    """#3165: an empty process table is a failed read, never proof that no run lives."""
+    run = write(tmp_path / "runs" / "r", [START, call(4242, time.time() - 30)], 5)
+    state = Path(hub.STATE)
+    state.mkdir(parents=True, exist_ok=True)
+    listed = state / "active-runs.txt"
+    listed.write_text(f"{run}\n")
+    monkeypatch.setattr(hub, "run_table", lambda now=None: {})
+    got = hub.loop_live()
+    assert got["runs"] == [] and "process" in got.get("unknown", ""), got
+    listed.write_text("")   # a green guard: no run needs a snapshot, so an empty table is no failure
+    assert "unknown" not in hub.loop_live()
+
+
 def test_the_hub_holds_no_copy_of_the_reader():
     text = (SCRIPTS / "hub.py").read_text()
     for name in ("def loop_invocation", "PS_LSTART =", "re.search(LOOP_RUN_CMD"):

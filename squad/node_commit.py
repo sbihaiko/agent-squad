@@ -7,7 +7,7 @@ declare no workspace and the target is the workspace). The owner's checkout, the
 never touched, and nor is a path outside the run: each is one `workspace_commit` event naming the reason. A failed node
 leaves its tree as it is: a person reads it. A clean tree writes nothing. A read-only agent node commits nothing: a hook that
 regenerates a tracked artifact is not the node's work (#811). A refusal never fails the node. Every git call has a deadline
-(ADR-0051); a timeout commits nothing.
+(ADR-0051); a timeout commits nothing. A scratch path (`.scratch/`, `.scratch_*`) is never staged (#3182).
 """
 import re
 import subprocess
@@ -95,7 +95,7 @@ def commit_after(engine, *, node, entry, item, logical, path, outcome):
         if git.run(["rev-parse", "--is-inside-work-tree"], p, timeout=PROBE_DEADLINE_S).returncode != 0:
             return refuse("not_a_worktree")
         exclude = run_folder_under(engine, p)
-        if not git.dirty(p, exclude, PROBE_DEADLINE_S):
+        if not git.dirty(p, exclude, PROBE_DEADLINE_S, skip_scratch=True):
             return None
         n = engine.nodes.get(node)
         if n is not None and n.get("kind") == "agent" and not graph.writes(n):

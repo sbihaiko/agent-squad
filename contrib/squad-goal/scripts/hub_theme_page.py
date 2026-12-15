@@ -1046,7 +1046,7 @@ function liveCard(live,shown){const IC={run:"🏃",hand:"✋",microscope:"🔬",
    const id=`<span class=lid>${esc(t.text)}</span>`,red=t.red?" red":"";
    if(t.kind==="gate"){const c=t.slots==null?"":`<span class=lslot title="the gate slots this suite holds">${t.slots===1?"1 slot":`${t.slots} slots`}</span>`;   // the suite's name, its slot count and its age (#2507)
      return `<div class="lr${red}"${tt}><span class=lic>${ic||"🔬"}</span><span class=lm>${id}${chips(c)}</span>${at(t.age)}</div>`}
-   if(t.kind==="stopped")return `<div class="lr${red} stopped"${tt}><span class=lic>${ic||"🏃"}</span><span class=lm>${id}</span>${at(t.age)}</div>`;   // a lane whose record names a dead process is one red row (#2507)
+   if(t.kind==="stopped"||t.kind==="unknown")return `<div class="lr${red} stopped"${tt}><span class=lic>${ic||"🏃"}</span><span class=lm>${id}</span>${at(t.age)}</div>`;   // a lane whose record names a dead process is one red row (#2507)
    if(t.kind==="run"||t.kind==="hand")return `<div class=lr${tt}><span class=lic>${ic}</span><span class=lm>${id}</span>${at(t.age)}</div>`;
    return `<div class=m${tt}>${esc(t.text)}</div>`};   // the loop line, the hub's own empty state and a failed read
  const drawn=runs.slice().sort((a,b)=>b.age-a.age).slice(0,LIVE_ROWS);   // a hand hold is its own row below, never also a run row (#1713)

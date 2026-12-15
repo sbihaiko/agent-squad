@@ -10,6 +10,7 @@ import os
 import pathlib
 import re
 import subprocess
+import time
 
 import anyio
 
@@ -17,7 +18,8 @@ from squad import actions, envelope, gates, git, node_commit, review_streak, ses
 from squad import verdict as V
 from squad.engine_errors import Frontier
 
-REVIEW_TICK_S = 60.0                      # a review in flight writes one `review_progress` event at least this often (the heartbeat's quiet window is 5 min)
+LAND_TICK_S = 60.0                        # a held-out command in a landing writes one `land_progress` event at least this often (#3170); the monitor's quiet window is 5 min
+REVIEW_TICK_S = 60.0                     # a review in flight writes one `review_progress` event at least this often (the heartbeat's quiet window is 5 min)
 REVIEW_NONE_EXIT = gates.REVIEW_NONE_EXIT  # the review command's "no review here": the child lands as today
 REVIEW_FIX_EXIT = gates.REVIEW_FIX_EXIT    # the review command's "fix": the run starts the child's next entry in its worktree (#570)
 REVIEW_RETRY_EXIT = gates.REVIEW_RETRY_EXIT  # the review command's "try again": no verdict; the run tries again within the gate's deadline (#635)
@@ -674,6 +676,26 @@ class Dispatch:
                 rows.append((n, cmds))
         return rows
 
+    async def ticking(self, name, command, fn):
+        """Run fn in a worker thread. While it runs, append one `land_progress` event every LAND_TICK_S (#3170).
+        The gate-slot wait and a long suite then move the record. Return fn's result; its exception propagates."""
+        t0, got = time.monotonic(), {}
+
+        async def tick():
+            while True:
+                await anyio.sleep(LAND_TICK_S)
+                rec = getattr(self.e, "record", None)
+                if rec is not None:
+                    rec.append("land_progress", node=name, command=str(command)[:200], elapsed=round(time.monotonic() - t0, 3))
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(tick)
+            try:
+                got["r"] = await anyio.to_thread.run_sync(fn)
+            finally:
+                tg.cancel_scope.cancel()
+        return got["r"]
+
     async def ac_survey(self, extra=None):
         """Run the held-out commands of every landed child: a history command in its child's tree, and every command of a fix
         run there too, the rest in the target (#862, #1374). Use `workcmd`, the policy of the gate.
@@ -690,7 +712,7 @@ class Dispatch:
                     r = workcmd.CmdResult(False, f"child worktree not found: {tree}" if tree else "no child worktree recorded")
                 else:
                     where = tree if (self.e.fix_run or workcmd.reads_history(c)) else self.e.target
-                    r = await anyio.to_thread.run_sync(lambda c=c, w=where: workcmd.run(c, w))
+                    r = await self.ticking(name, c, lambda c=c, w=where: workcmd.run(c, w))
                 if r.unproven:      # a gate that could not run measured nothing: no regression, but the obligation is recorded
                     evidence.setdefault(name, {})[f"unproven:{c}"] = r.evidence
                 elif not r.ok:

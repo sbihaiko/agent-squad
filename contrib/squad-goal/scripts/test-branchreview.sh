@@ -157,6 +157,38 @@ for kind in tip rebased; do
   [ ! -e "$T/prompt" ] && ok "nochange $kind: no model call" || ko "nochange $kind: a model was called"
   ! ls "$T/st/review-$k".* >/dev/null 2>&1 && ok "nochange $kind: no review record" || ko "nochange $kind: $(ls "$T/st" | /usr/bin/grep "review-$k")"
 done
+# 12b) #3182: a scratch path is never a child's work (prompts/_contract.md). A child whose only commit holds scratch
+#      files has nothing to review: childreview.sh exits 6 before review.sh and any model call. A real file beside a
+#      scratch file is the control: that child is reviewed.
+for kind in scratchfile scratchdir; do
+  b=squad/run-1/ws-nochange-$kind; k=$(printf '%s' "$b" | tr / _); rm -f "$T/st/review-$k".* "$T/prompt"; : > "$T/gh.log"
+  (cd "$T/child" && $G fetch -q origin && $G checkout -q -b "$b" origin/wave/run-1)
+  if [ $kind = scratchfile ]; then
+    (cd "$T/child" && echo buf > .scratch_cc_buf.txt && $G add -f .scratch_cc_buf.txt && $G -c user.email=a@b -c user.name=t commit -q -m "scratch 7 (Refs #7)")
+  else
+    (cd "$T/child" && mkdir -p .scratch && echo notes > .scratch/notes.txt && $G add -f .scratch/notes.txt && $G -c user.email=a@b -c user.name=t commit -q -m "scratch 7 (Refs #7)")
+  fi
+  out=$(cd "$T/child" && CLAUDE_CHANGES=1 bash "$T/s/childreview.sh" run-1 7 2>&1); rc=$?
+  [ $rc = 6 ] && ok "scratch $kind: childreview exits 6" || ko "scratch $kind: exit $rc: $out"
+  case "$out" in *"nothing to review (#7)"*) ok "scratch $kind: the line says nothing to review";; *) ko "scratch $kind: '$out'";; esac
+  printf '%s\n' "$out" | /usr/bin/grep -Eq 'no change past [0-9a-f]{7,},' && ok "scratch $kind: the line keeps the no change past form runreview.sh parses" \
+    || ko "scratch $kind: no 'no change past' form in '$out'"
+  [ ! -e "$T/prompt" ] && ok "scratch $kind: no model call" || ko "scratch $kind: a model was called"
+  ! ls "$T/st/review-$k".* >/dev/null 2>&1 && ok "scratch $kind: no review record" || ko "scratch $kind: $(ls "$T/st" | /usr/bin/grep "review-$k")"
+done
+b=squad/run-1/ws-nochange-mixed; k=$(printf '%s' "$b" | tr / _); rm -f "$T/st/review-$k".* "$T/prompt"; : > "$T/gh.log"
+(cd "$T/child" && $G fetch -q origin && $G checkout -q -b "$b" origin/wave/run-1 && echo buf > .scratch_cc_buf.txt && mkdir -p src && echo x > src/x.txt \
+  && $G add -f .scratch_cc_buf.txt src/x.txt && $G -c user.email=a@b -c user.name=t commit -q -m "mixed 7 (Refs #7)")
+out=$(cd "$T/child" && CLAUDE_CHANGES=1 bash "$T/s/childreview.sh" run-1 7 2>&1); rc=$?
+[ "$rc" != 6 ] && [ -s "$T/st/review-$k.md" ] && ok "scratch mixed: a real file beside a scratch file is reviewed" \
+  || ko "scratch mixed: rc=$rc, review record '$(ls "$T/st" | /usr/bin/grep "review-$k")': $out"
+# 12c) #3182: a name that starts with .scratch but is no scratch path (.scratchpad/) is a child's work: it is reviewed.
+b=squad/run-1/ws-nochange-scratchpad; k=$(printf '%s' "$b" | tr / _); rm -f "$T/st/review-$k".* "$T/prompt"; : > "$T/gh.log"
+(cd "$T/child" && $G fetch -q origin && $G checkout -q -b "$b" origin/wave/run-1 && mkdir -p .scratchpad && echo x > .scratchpad/foo.py \
+  && $G add -f .scratchpad/foo.py && $G -c user.email=a@b -c user.name=t commit -q -m "scratchpad 7 (Refs #7)")
+out=$(cd "$T/child" && CLAUDE_CHANGES=1 bash "$T/s/childreview.sh" run-1 7 2>&1); rc=$?
+[ "$rc" != 6 ] && [ -s "$T/st/review-$k.md" ] && ok "scratchpad: a tracked .scratchpad file is reviewed" \
+  || ko "scratchpad: rc=$rc, review record '$(ls "$T/st" | /usr/bin/grep "review-$k")': $out"
 # 13) #2310: a pushed branch whose commits the base already holds by patch has no work of its own. The review refuses it
 #     in the shape every reader of review-<key>.md already reads -- VERDICT: CHANGES with a Blocking finding, never a third
 #     verdict token -- names the reason on the issue and calls no model: a model would approve an empty branch, and the

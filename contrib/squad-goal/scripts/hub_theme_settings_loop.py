@@ -116,8 +116,11 @@ def loop_live(state=None, checkout=None, procs=None):
     gates = [f"gate pid {gate}"] if gate.isdigit() and _pid_alive(int(gate)) else []
     try:
         RL = liveness()
-        table = _loop_procs(RL, procs if procs is not None else run_table())   # one read answers the rows; an empty table is no live run (#2582)
-        runs = RL.live_runs(base / "active-runs.txt", checkout, table, time.time(), LOOP_LAUNCH_S, LOOP_RUN_CMD, os.getpid())
+        table = _loop_procs(RL, procs if procs is not None else run_table())   # one read answers the rows
+        def snapshot():   # an empty table is a failed read, never no live run (#3165)
+            if not table: raise getattr(RL, "ReadError", RuntimeError)("cannot read the processes: the run table is empty")
+            return table
+        runs = RL.live_runs(base / "active-runs.txt", checkout, snapshot, time.time(), LOOP_LAUNCH_S, LOOP_RUN_CMD, os.getpid())
     except Exception as e:
         why = f"{type(e).__name__}: {' '.join(str(e).split())}"
         log_once(f"hub: the live runs are unknown: {why}")
