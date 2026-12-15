@@ -1,7 +1,7 @@
 # usage: . "$here/workbranches.sh"   then: sg_work_branches <remote> || { echo "PASS: $wb_err"; exit 0; }
 # The work branches a branch pass acts on (branchland.sh, branchreviewpass.sh): one `<sha> <branch> <issue>` line per branch in
 # $wb_list. A work branch is `fix/<n>-…` or `gui/<n>-…` on the remote and names issue <n>. A branch whose issue is not open is old
-# work (#367): it is not listed. The branch list is `git ls-remote` (no API read); the open-issue list is one read through
+# work (#367): it is not listed; $wb_closed keeps one `<sha> <branch> <issue>` line for it (#3174). The branch list is `git ls-remote` (no API read); the open-issue list is one read through
 # ghcall.sh (gh_api), and it happens only when at least one head is `fix/<n>` or `gui/<n>`, because that list is one GraphQL
 # query and an idle profile has nothing to keep (#3146). A read that fails returns 1 with the reason in $wb_err. $wb_issues keeps the open-issue list (REST shape,
 # with labels[].name). $wb_heads keeps every branch name the remote listed, one per line, whatever its issue (#2571).
@@ -18,7 +18,7 @@ sg_branch_on_remote() { local o rc
   [ -n "$o" ] && return 0 || return 1; }
 
 sg_work_branches() { local remote=$1 heads oi openiss sha ref br i gitb=${SG_GIT:-/usr/bin/git} tries=${SG_BRANCH_LIST_TRIES:-3} try=1 got=
-  wb_list=; wb_err=; wb_issues=; wb_heads=
+  wb_list=; wb_err=; wb_issues=; wb_heads=; wb_closed=
   while :; do
     heads=$("$gitb" ls-remote --heads "$remote" 2>&1) && { got=1; break; }
     printf '%s' "$heads" | /usr/bin/grep -qiE 'failed to connect|could not resolve host|connection (reset|refused|timed out)|network is unreachable|early eof|rpc failed|remote end hung up|temporary failure in name resolution' || break
@@ -35,7 +35,7 @@ sg_work_branches() { local remote=$1 heads oi openiss sha ref br i gitb=${SG_GIT
   while read -r sha ref; do
     br=${ref#refs/heads/}
     i=$(printf '%s' "$br" | sed -nE 's#^(fix|gui)/([0-9]+)([^0-9].*)?$#\2#p'); [ -n "$i" ] || continue
-    case "$openiss" in *" $i "*) ;; *) continue;; esac
+    case "$openiss" in *" $i "*) ;; *) wb_closed+="$sha $br $i"$'\n'; continue;; esac
     wb_list+="$sha $br $i"$'\n'
   done <<EOT
 $(printf '%s\n' "$heads" | awk '{print $1, $2}')
