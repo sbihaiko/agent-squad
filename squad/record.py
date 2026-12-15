@@ -40,6 +40,7 @@ REQUIRED = {
     "review_round": ["node", "round", "head", "verdict", "offered", "review"],   # #570: one review of a child's head; `fix` starts its next entry
     "review_try": ["node", "round", "try", "review"],   # #635: one review try of a round that got no verdict; the round tries again in the gate's deadline
     "review_progress": ["node", "gate", "elapsed"],   # #599: a dispatch child's review gate is still running; the record moves so the heartbeat never kills it
+    "land_progress": ["node", "command", "elapsed"],   # #3170: a landing's held-out command still runs or waits for a gate slot; the record moves so no liveness reader takes the run for dead
     "paused": ["node", "scope", "held", "completed"],
     "resume": ["run_id", "graph_hash", "frontier", "invoker", "engine_options", "preflight"],
     "autonomy_resume": ["count", "source"],   # ticket #182: one per automatic resume; `count` is its number, `source` who decided (the autonomy skill)
