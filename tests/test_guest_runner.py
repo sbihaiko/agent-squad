@@ -650,3 +650,26 @@ def test_a_failed_poll_names_the_shape_of_the_page_and_never_its_text(tmp_path):
     assert "no page in the result" in reason
     assert "messages: list of 1 of str" in reason
     assert SECRET not in reason
+
+
+def test_a_poll_session_holds_the_slack_read_tool_at_start(tmp_path):
+    """Tool search defers the connector's tools, and the read hook denies ToolSearch, so a deferred read tool never loads
+    and every poll answers text (#3202). The poll session starts with tool search off, so the read tool is present."""
+    connector = FakeConnector([message("1900000000.000100")])
+    calls = []
+    good = fake_session(connector)
+
+    def runner_fn(argv, **kwargs):
+        calls.append(kwargs)
+        return good(argv, **kwargs)
+
+    runner = make_runner(tmp_path, runner_fn)
+    prime(runner.state_root, OTHER, NOW - timedelta(seconds=30))
+    runner.tick(NOW)
+    assert calls, "the tick started no poll session"
+    assert calls[0]["env"]["ENABLE_TOOL_SEARCH"] == "false"
+
+
+def test_the_read_hook_still_denies_tool_search():
+    """The fix turns tool search off; it never widens the hook (#3202, ADR-0178)."""
+    assert P.read_denial("ToolSearch") is not None
