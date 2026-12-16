@@ -67,11 +67,6 @@
         "route": "cli"
       },
       {
-        "id": "gemini-4-carbon",
-        "raw": "claude:claude-gemini-4-carbon[1m]",
-        "route": "cli"
-      },
-      {
         "id": "deepseek-flash",
         "raw": "claude:claude-deepseek-flash",
         "route": "cli",
@@ -86,6 +81,11 @@
       {
         "id": "claude-opus-5-5",
         "raw": "claude:claude-opus-5-5",
+        "route": "cli"
+      },
+      {
+        "id": "gemini-4-carbon",
+        "raw": "claude:claude-gemini-4-carbon[1m]",
         "route": "cli"
       },
       {
