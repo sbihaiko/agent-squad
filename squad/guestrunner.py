@@ -198,6 +198,13 @@ def _env():
     return {**os.environ, **sandbox.sdk_cli_env(), "PYTHONPATH": path}
 
 
+def session_env():
+    """The environment of one poll session. Tool search defers the connector's tools, and the read hook denies
+    ToolSearch, so a deferred read tool never loads and the session answers text (#3202). Tool search is off, so the
+    read tool is present at start and the hook keeps every rule."""
+    return {**_env(), "ENABLE_TOOL_SEARCH": "false"}
+
+
 FENCE = re.compile(r"\A\s*```[a-zA-Z]*\s*\n?(.*?)\n?\s*```\s*\Z", re.S)
 
 
@@ -319,7 +326,7 @@ class GuestRunner:
 
         def connect(**request):
             argv = session_argv(request, workspace, self.root, state.checkpoint_path(), page_path(folder))
-            return {"ok": True, "messages": run_session(argv, folder, self.runner, _env())}
+            return {"ok": True, "messages": run_session(argv, folder, self.runner, session_env())}
 
         poller = P.Poller(connect, cursor, committed, local, lambda: now, limit=LIMIT,
                           shadow=self.shadow, schedule=schedule)
