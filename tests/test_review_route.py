@@ -122,9 +122,9 @@ def test_the_repo_review_chain_is_the_one_this_repository_runs(reg):
     tests; the live file itself is published from this repository, so the pin lives here and not against that
     capture. DeepSeek first; Grok 4.7 behind it, which preempts Opus for the hours DeepSeek closes: a cost trade,
     not a quality one, and the reason the entry names low. Grok always reasons and its default effort is high, so
-    an entry that named none would reason for minutes and outlive the timeout. Then Opus, Gemini and Sol."""
+    an entry that named none would reason for minutes and outlive the timeout. Then Opus, Gemini 4 Carbon and Sol."""
     repo = modelreg.chain(json.loads(MODELS.read_text()), "review", reg).entries
-    assert [e.id for e in repo] == ["deepseek-flash", "grok-4.7", "claude-opus-5-5", "gemini-3.8-flash", "gpt-6.1-sol"]
+    assert [e.id for e in repo] == ["deepseek-flash", "grok-4.7", "claude-opus-5-5", "gemini-4-carbon", "gpt-6.1-sol"]
     assert repo[0].hrs, "DeepSeek keeps its hours window, so the chain falls through outside it"
 
 

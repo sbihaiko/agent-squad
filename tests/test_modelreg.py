@@ -287,13 +287,17 @@ def test_invocation_keeps_todays_wire_string(raw, use, wire, reg):
 # own landing with its own test; this pin makes an accidental rewrite of models.json fail here.
 PINNED_CHAINS = {
     # The owner's chains: DeepSeek, the cheapest model, heads coding (the order the live copy runs), review and
-    # vision; Luna heads the router, with Grok 4.5 behind it (3 of 3 on the router contract). Grok 4.7 covers the
+    # vision; Luna heads the router, with Grok 4.7 behind it (3 of 3 on the router contract). Grok 4.7 covers the
     # window DeepSeek closes in coding, and in review it preempts Opus inside that window: a cost trade, not a
-    # quality one, and every grok entry names its effort because unset means high and a timeout.
-    "coding": ["claude-deepseek-flash[1m]", "claude-haiku-5-5", "grok-4.7", "gpt-6-luna"],   # no model that takes no tools (ADR-0147)
-    "review": ["claude:claude-deepseek-flash", "grok-4.7", "claude:claude-opus-5-5", "gemini-3.8-flash-medium", "gpt-6.1-sol"],
-    "vision": ["claude-deepseek-flash[1m]", "grok-4.7", "gpt-5.6-luna"],
-    "router": ["claude-haiku-5-5", "gpt-6-luna", "claude-grok-4.5"],
+    # quality one, and every grok entry names its effort because unset means high and a timeout. Nemotron is the
+    # free NVIDIA tier, and each model closes the chain its own capability fits: Ultra (550B, 262k) closes coding
+    # when every paid lane is spent, Super (120B VL, the only one that reads an image) closes vision, and Nano
+    # (30B) closes the router and the probe. It stays out of review and its loop-defect tail, where the review
+    # runner has no nvidia lane.
+    "coding": ["claude-deepseek-flash[1m]", "claude-haiku-5-5", "grok-4.7", "gpt-6-luna", "claude-nemotron-ultra"],   # no model that takes no tools (ADR-0147)
+    "review": ["claude:claude-deepseek-flash", "grok-4.7", "claude:claude-opus-5-5", "claude:claude-gemini-4-carbon[1m]", "gpt-6.1-sol"],
+    "vision": ["claude-deepseek-flash[1m]", "grok-4.7", "claude-gpt-6-luna", "claude-nemotron-super"],
+    "router": ["claude-haiku-5-5", "gpt-6-luna", "claude-grok-4.7", "claude-nemotron-nano"],
     "editorial": ["ps5-qwen-coder", "grok-4.5", "claude-haiku-5-5"],
 }
 
