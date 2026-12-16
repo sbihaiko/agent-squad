@@ -282,10 +282,10 @@ ab_pass_end() {   # EXIT: the one line of the pass, whichever door it leaves by
 }
 # "loop off" names every cause that holds, in a fixed order, so a fix of one cause shows the next (#3175). The token guard
 # paused dispatch: the hourly burn stays over 3x the cap (token-guard.sh). It is the loop's switch too.
-[ -e "$SG_STATE/token-pause" ] && { printf 'AUTOBUG pass %s: none (loop off: token-pause)\n' "$(ab_pass_count)" >> "$SG_STATE/cycle.log"; exit 0; }
 ab_off=
 [ "${SG_AUTO_BUGFIX:-yes}" != yes ] && ab_off="SG_AUTO_BUGFIX=$SG_AUTO_BUGFIX"
 [ -e "$A/off" ] && ab_off="${ab_off:+$ab_off, }auto/off"
+[ -e "$SG_STATE/token-pause" ] && ab_off="${ab_off:+$ab_off, }token-pause"
 [ -n "$ab_off" ] && { printf 'AUTOBUG pass %s: none (loop off: %s)\n' "$(ab_pass_count)" "$ab_off" >> "$SG_STATE/cycle.log"; exit 0; }
 # One pass at a time (#1514): a pass starting inside another one's pick sees every issue unmarked and dispatches the
 # same bugs again, overwriting the first pass's markers. single.sh <stage> around the whole pass, as fastloop.sh does
