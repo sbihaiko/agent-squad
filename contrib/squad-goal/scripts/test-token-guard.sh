@@ -112,8 +112,8 @@ rm -f "$L"; line "$(now)" review:LOW claude:opus 1000 0 0
 o=$(guard); rc=$?
 [ $rc = 0 ] && [ ! -e "$P" ] && ok "the hourly burn under the cap resumes dispatch" || ko "resume: rc=$rc out=$o"
 case "$o" in *resumes*) ok "the resume says so";; *) ko "resume sentence: $o";; esac
-# the dispatch passes read the pause marker and start nothing while it is there
-for f in autofrontier autobug; do /usr/bin/grep -q 'token-pause.*exit 0' "$d/$f.sh" && ok "$f.sh starts nothing while token-pause is there" || ko "$f.sh does not read token-pause"; done
+# The dispatch passes start nothing while token-pause is there. That is proved by running them, not by the shape of a source
+# line (#3197): test-autofrontier-one-run.sh case 1e and test-autobug.sh case 34k.
 # the cycle logs the guard's sentence and goes on: it never stops the loop on a burn
 w=$(/usr/bin/grep -n 'token-guard.sh' "$d/watch.sh" | head -1 | cut -d: -f1)
 sed -n "${w:-1},$(( ${w:-1} + 6 ))p" "$d/watch.sh" | /usr/bin/grep -q 'watchd.sh" stop' && ko "watch.sh still stops the loop on a burn" || ok "watch.sh does not stop the loop on a burn"
