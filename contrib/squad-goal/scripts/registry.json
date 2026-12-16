@@ -1633,6 +1633,46 @@
         "per": "mtok"
       },
       "subscription": "nvidia"
+    },
+    {
+      "id": "nemotron-ultra",
+      "label": "NVIDIA Nemotron 3 Ultra",
+      "provider": "nvidia",
+      "efforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "routes": {
+        "gateway": {
+          "auth": "unverified",
+          "model": "claude-nemotron-ultra",
+          "served": [
+            "claude-nemotron-ultra",
+            "nemotron-ultra"
+          ]
+        }
+      },
+      "capabilities": {
+        "tools": true,
+        "thinking_off": false,
+        "vision": false,
+        "context": 262144
+      },
+      "aliases": [
+        "claude-nemotron-ultra",
+        "nemotron-ultra"
+      ],
+      "retired": false,
+      "gateway_only": true,
+      "display_price": {
+        "input": null,
+        "cache_read": null,
+        "output": null,
+        "currency": "USD",
+        "per": "mtok"
+      },
+      "subscription": "nvidia"
     }
   ]
 }
