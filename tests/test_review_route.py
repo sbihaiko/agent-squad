@@ -277,3 +277,12 @@ def test_the_route_cache_is_one_private_dir_per_review_invocation():
     assert "review-route.$$" not in text
     assert "one private dir per review invocation" in text
 
+
+
+def test_the_loop_defect_chain_ends_with_the_review_chain(reg):
+    """A loop defect is reviewed first by Fable or Astra, then by the review chain in its order (ADR-0171). A change of
+    the review chain must move into the loop_defect tail too, or the daily shell suite goes red (#3205)."""
+    models = json.loads(MODELS.read_text())
+    review = [e.id for e in modelreg.chain(models, "review", reg).entries]
+    loop = [e.id for e in modelreg.chain(models, "loop_defect", reg).entries]
+    assert loop[-len(review):] == review
