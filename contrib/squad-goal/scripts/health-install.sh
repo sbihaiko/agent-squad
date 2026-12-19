@@ -7,6 +7,8 @@ mkdir -p "$(dirname "$P")"
 # The plist is the whole environment of health.sh, of the supervisor it starts and of every child that supervisor starts
 # (#2552). A model gateway the installing shell names goes in, or each child call to a gateway model is refused after a
 # machine restart. No default is written: with the variable unset, the CLI reaches its own endpoint.
+# bash 5.2+ expands '&' in a ${v//p/r} replacement to the matched text, so turn that off or the escaped XML is wrong.
+shopt -u patsub_replacement 2>/dev/null || true
 x() { local v=${1//&/&amp;}; v=${v//</&lt;}; printf '%s' "${v//>/&gt;}"; }
 gw=; [ -n "${ANTHROPIC_BASE_URL:-}" ] && gw="<key>ANTHROPIC_BASE_URL</key><string>$(x "$ANTHROPIC_BASE_URL")</string>"
 cat > "$P" <<P2
