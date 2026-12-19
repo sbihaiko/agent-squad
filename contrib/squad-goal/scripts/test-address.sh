@@ -7,7 +7,9 @@
 # the profile works, or refused by name. The same seam turns a profile, a checkout, an address or a bare number into one
 # repository context (sg_repo_ctx, and `bash address.sh <input>`), refuses an unknown repository by name with the known
 # list, and is what every script and the hub read: a stub gh records every call, and a script that reaches it before a
-# repository is resolved fails here. Offline: throwaway profiles and checkouts, a stub gh. usage: bash test-address.sh
+# repository is resolved fails here. Offline: throwaway profiles and checkouts, a stub gh, inherited SG_* settings cleared.
+# usage: bash test-address.sh
+for v in $(compgen -e); do case "$v" in SG_*) unset "$v";; esac; done
 d=$(cd "$(dirname "$0")" && pwd); T=$(mktemp -d); fail=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fail=1; }
 mkdir -p "$T/profiles" "$T/co"
 printf ': "${SG_REPO:=acme/emu}"\n' > "$T/profiles/emu.sh"
