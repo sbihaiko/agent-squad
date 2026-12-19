@@ -126,8 +126,9 @@ sg_profile_from_origin() { local url n hit=""; url=$(git -C "${1:-.}" remote get
   for n in $(sg_profiles); do case "$url" in *"$(echo "$n" | tr A-Z a-z)"*) hit=$n;; esac; done
   [ -n "$hit" ] && echo "$hit"; }
 # sg_profile_parses <file>: 0 when bash parses the profile; else prints "<file> does not parse: line N ..." and returns 1, so
-# no script goes on with half a profile (#761).
-sg_profile_parses() { local e; e=$(bash -n "$1" 2>&1) && return 0
+# no script goes on with half a profile (#761). bash -n runs under LC_ALL=C through env: its diagnostic is localized, and
+# the "line N" contract holds on every machine. A locale assignment prefix on bash itself crashed the child on macOS.
+sg_profile_parses() { local e; e=$(env LC_ALL=C bash -n "$1" 2>&1) && return 0
   echo "repoctx: profile $1 does not parse: $(printf '%s' "$e" | head -1 | sed 's/^[^:]*: //')"; return 1; }
 # The context of one profile, KEY=value lines; the profile's own values only.
 _sg_ctx_of() { local slug=$1 issue=$2 f out op; f="$(sg_profiles_dir)/$slug.sh"
